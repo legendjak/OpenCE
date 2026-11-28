@@ -19,10 +19,8 @@ the items are added to the Xbox map's scenario: its rocket warthogs and
 Banshees, and the netgame equipment of its flamethrowers and fuel rod guns.
 
 The gametype decides what of them is placed: the default vehicle set places
-the Xbox map's own vehicles and those of the items' Halo PC places by default
-in the game type (its rocket warthogs by the bases, Sidewinder's Shade), as
-Halo PC's default set does; its PC set or custom counts place every one,
-Banshees too (game_engine_vehicle_placement_allowed); the
+the Xbox map's own vehicles alone, and its PC set or custom counts place
+rocket warthogs and Banshees (game_engine_vehicle_placement_allowed); the
 weapon set remaps the weapons as it does the others, and a custom loadout
 can start players with them (game_engine.c).
 
@@ -78,8 +76,8 @@ and a machine whose value differs cannot join it (cache_files_map_present).
 /* ---------- constants */
 
 /* the import's own part of a map's version: a build that imports otherwise
-records another (2: the default vehicle set places Halo PC's default ones) */
-#define GEARBOX_ITEMS_FORMAT 0x47425832UL
+records another */
+#define GEARBOX_ITEMS_FORMAT 0x47425831UL
 /* and with Gearbox's changes to the map (gearbox_map_change_find; 2: with
 Sidewinder's arrows, whose decals' tags are added to the table; 3: and the
 Banshee's flying ceilings; 4: Sidewinder's at 1; 5: its frames solid, and
@@ -4434,29 +4432,6 @@ void gearbox_items_structure_bsp_loaded(
 	error(_error_silent, "gearbox items: %ld of the map's %d arrows drawn", placed, arrows->count);
 
 	return;
-}
-
-boolean gearbox_items_vehicle(
-	long vehicle_definition_index)
-{
-	short root;
-
-	if (!gearbox_items_globals.loaded || vehicle_definition_index == NONE)
-		return FALSE;
-	for (root = 0; root < FIRST_GEARBOX_WEAPON_ROOT; root++)
-	{
-		if (gearbox_items_globals.roots[root] == vehicle_definition_index)
-			return TRUE;
-	}
-
-	return FALSE;
-}
-
-boolean gearbox_items_vehicle_placed_by_default(
-	struct scenario_object_datum const *placement,
-	long vehicle_definition_index)
-{
-	return gearbox_items_vehicle(vehicle_definition_index) && custom_edition_vehicle_placement_default(placement);
 }
 
 long gearbox_items_weapon(

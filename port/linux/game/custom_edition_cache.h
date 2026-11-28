@@ -354,10 +354,6 @@ boolean custom_edition_vehicles_by_placement(
 running game. */
 boolean custom_edition_vehicle_placement_allowed(
 	struct scenario_object_datum const *placement);
-/* Whether a Halo PC vehicle placement's spawn flags place it by default in
-the running game's type (slayer, CTF, king or oddball: none in race). */
-boolean custom_edition_vehicle_placement_default(
-	struct scenario_object_datum const *placement);
 
 /* ---------- prototypes/CUSTOM_EDITION_GEOMETRY.C */
 
