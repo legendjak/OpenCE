@@ -7842,6 +7842,7 @@ boolean game_engine_vehicle_placement_allowed(
 	struct tag_block *palette)
 {
 	struct game_variant_options const *options = game_variant_options_get();
+	long definition_index;
 	short side, type;
 	byte set;
 
@@ -7851,12 +7852,15 @@ boolean game_engine_vehicle_placement_allowed(
 	set = options->vehicle_set[side];
 	if (set == VARIANT_VEHICLE_SET_PC)
 		return TRUE;
-	type = game_engine_variant_vehicle_type(TAG_BLOCK_GET_ELEMENT(palette, placement->palette_entry_index,
-		struct scenario_object_palette_entry)->reference.index);
+	definition_index = TAG_BLOCK_GET_ELEMENT(palette, placement->palette_entry_index,
+		struct scenario_object_palette_entry)->reference.index;
+	type = game_engine_variant_vehicle_type(definition_index);
 	/* (the map's own: the multiplayer ones of the globals, as the Xbox
-	game's remap allows) */
+	game's remap allows; port: and Halo PC's vehicles on a map given them,
+	those Halo PC places by default in the game type: gearbox_items.c) */
 	if (set == _game_engine_vehicles_default)
-		return type == NONE || type <= _variant_vehicle_scorpion;
+		return type == NONE || type <= _variant_vehicle_scorpion ||
+			gearbox_items_vehicle_placed_by_default(placement, definition_index);
 	if (type == NONE)
 		return set != _game_engine_vehicles_none;
 	if (set == VARIANT_VEHICLE_SET_CUSTOM)
@@ -7979,12 +7983,15 @@ long game_engine_remap_vehicle(
 		long vehicle2 = game_engine_multiplayer_vehicle(2);
 
 		/* (port: and the other types a gametype's sets name, which a map may
-		have: game_engine_variant_vehicle_type) */
+		have: game_engine_variant_vehicle_type; and with the default sets,
+		Halo PC's vehicles on a map given them, whose placements decide:
+		game_engine_vehicle_placement_allowed) */
 		if (result != vehicle0 &&
 			result != vehicle1 &&
 			result != vehicle2 &&
 			((game_variant_options_get()->vehicle_set[0] == _game_engine_vehicles_default &&
-				game_variant_options_get()->vehicle_set[1] == _game_engine_vehicles_default) ||
+				game_variant_options_get()->vehicle_set[1] == _game_engine_vehicles_default &&
+				!gearbox_items_vehicle(result)) ||
 				game_engine_variant_vehicle_type(result) == NONE))
 		{
 			result = NONE;

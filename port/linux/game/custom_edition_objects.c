@@ -110,6 +110,15 @@ boolean custom_edition_vehicles_by_placement(
 		default_spawn_flag_bit() != NONE;
 }
 
+boolean custom_edition_vehicle_placement_default(
+	struct scenario_object_datum const *placement)
+{
+	struct custom_edition_vehicle_placement const *vehicle = (struct custom_edition_vehicle_placement const *)placement;
+	short bit = game_engine_running() ? default_spawn_flag_bit() : NONE;
+
+	return bit != NONE && TEST_FLAG(vehicle->multiplayer_spawn_flags, bit);
+}
+
 boolean custom_edition_vehicle_placement_allowed(
 	struct scenario_object_datum const *placement)
 {

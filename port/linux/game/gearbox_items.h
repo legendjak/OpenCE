@@ -50,6 +50,16 @@ boolean gearbox_items_loaded(
 or NONE when the map has none */
 long gearbox_items_weapon(
 	short weapon);
+/* Whether the vehicle definition is one of the items' vehicles (on a map
+given them); and whether such a placement of one is placed by the default
+vehicle set: Halo PC places it by default in the running game's type (its
+spawn flags, kept from the Halo PC map), as Halo PC's default set does. */
+boolean gearbox_items_vehicle(
+	long vehicle_definition_index);
+struct scenario_object_datum;
+boolean gearbox_items_vehicle_placed_by_default(
+	struct scenario_object_datum const *placement,
+	long vehicle_definition_index);
 
 /* The bitmap the HUD's messaging icon `sequence_index` is drawn from, the
 HUD's sheet `bitmap_group_index`: Halo PC's, for one past its end (the fuel
