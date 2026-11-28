@@ -101,7 +101,10 @@ after a load), as their reviews asked.
   alone); the weapons follow the weapon set (Classic leaves
   them out) and can be a custom loadout's. The Xbox's players could not hold
   the fuel rod gun, so Halo PC's player animations for it are added to the
-  Xbox map's (its own are kept), and its pickup message to the HUD's. This
+  Xbox map's (its own are kept), and its pickup message to the HUD's. The
+  Xbox map's player animations for its unfinished flamethrower have none for
+  standing, moving or turning (a player holding one stood in a T-pose), so
+  Halo PC's flamethrower animations take their place. This
   adds tags to a map at load,
   which the project's rules do not allow upstream: it is this build's alone.
   A network game records whether its map has them (network version 1049), and

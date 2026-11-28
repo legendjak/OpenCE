@@ -608,10 +608,8 @@ static const struct config_setting config_settings[] =
 		"game.custom_edition on). The gametype's vehicle options place the\n"
 		"rocket warthogs, Banshees and Shades (PC, custom counts, or the Xbox\n"
 		"menus' ALL; DEFAULT places the Xbox's vehicles alone), and its weapon\n"
-		"set and loadout\n"
-		"the weapons. Every\n"
-		"player of a network game needs the same; false: the Xbox's maps as\n"
-		"they are." },
+		"set and loadout the weapons. Every player of a network game needs the\n"
+		"same; false: the Xbox's maps as they are." },
 	{ "bots.count", _config_integer, "0", "HALO_BOTS", _environment_value, _platform_all,
 		"Computer players (bots) in a local (split screen) Slayer game: 0 to 15\n"
 		"join its lobby with the players, as far as the game has room. Not in\n"

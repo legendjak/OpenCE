@@ -48,6 +48,7 @@ and a machine whose value differs cannot join it (cache_files_map_present).
 #include "sound/sound_definitions.h"
 #include "items/weapon_definitions.h"
 #include "models/model_animation_definitions.h"
+#include "units/units.h"
 #include "text/text_group.h"
 #include "interface/hud_definitions.h"
 #include "bitmaps/bitmap_group.h"
@@ -78,8 +79,9 @@ and a machine whose value differs cannot join it (cache_files_map_present).
 /* ---------- constants */
 
 /* the import's own part of a map's version: a build that imports otherwise
-records another (3: the Xbox menus' vehicle set ALL places them) */
-#define GEARBOX_ITEMS_FORMAT 0x47425833UL
+records another (3: the Xbox menus' vehicle set ALL places them; 4: Halo
+PC's flamethrower class in place of the Xbox graph's unfinished one) */
+#define GEARBOX_ITEMS_FORMAT 0x47425834UL
 /* and with Gearbox's changes to the map (gearbox_map_change_find; 2: with
 Sidewinder's arrows, whose decals' tags are added to the table; 3: and the
 Banshee's flying ceilings; 4: Sidewinder's at 1; 5: its frames solid, and
@@ -309,6 +311,8 @@ static struct
 	void *allocations[MAXIMUM_GEARBOX_ALLOCATIONS];
 	short allocation_count;
 	long grafted_classes;
+	/* (of them, those in place of the map's unfinished ones) */
+	long replacing_classes;
 	long extended_string_lists;
 	/* Halo PC's HUD messaging icons in the grown table (NONE: none) */
 	long messaging_icons;
@@ -1158,7 +1162,14 @@ hold the fuel rod gun (the Covenant's alone), so the Xbox map's player
 graph has no class for it; Halo PC's graph of the same name does. Its
 classes for the items' weapons that the Xbox map's graph has none for are
 grafted onto that graph's seats, with the animations they play; the Xbox
-graph's own classes and animations stay as they are. */
+graph's own classes and animations stay as they are, but for an unfinished
+one. The Xbox map's player graph has a class for the flamethrower's label
+(its "support", Bungie's), with no animation for standing, moving or
+turning, only for falling, landing and throwing a grenade: a unit holding
+the flamethrower stood in its model's T-pose. A class of the Xbox map's for
+one weapon's label alone, without an idle animation, is replaced, at its
+place in the seat's list (the first class for a label is the one held), by
+Halo PC's class for the label, if that has one. */
 
 /* a zeroed buffer kept until the map's tags go */
 static void *gearbox_allocate(
@@ -1222,8 +1233,8 @@ static void *gearbox_donor_element(
 	return custom_edition_cache_block_element(import->donor_tags, import->donor_bytes, block, index, element_bytes);
 }
 
-/* whether one of the Xbox map's seats has a weapon class for the label */
-static boolean gearbox_xbox_seat_holds(
+/* the index of the Xbox map's seat's weapon class for the label, or NONE */
+static long gearbox_xbox_seat_class(
 	struct animation_graph_unit_seat const *seat,
 	char const *label)
 {
@@ -1240,12 +1251,23 @@ static boolean gearbox_xbox_seat_holds(
 			if (!csstrcasecmp(TAG_BLOCK_GET_ELEMENT(&weapon_class->weapon_types, type_index,
 				struct animation_graph_weapon_type)->label, label))
 			{
-				return TRUE;
+				return class_index;
 			}
 		}
 	}
 
-	return FALSE;
+	return NONE;
+}
+
+/* whether a weapon class of the Xbox map's is an unfinished one, for one
+weapon's label alone with no idle animation */
+static boolean gearbox_xbox_class_unfinished(
+	struct animation_graph_weapon_class const *weapon_class)
+{
+	return weapon_class->weapon_types.count == 1 &&
+		(weapon_class->animations.count <= _unit_weapon_class_animation_idle ||
+		animation_graph_animation_index_get(&weapon_class->animations)[_unit_weapon_class_animation_idle].animation_index ==
+			NONE);
 }
 
 /* the donor seat's weapon class for the label, or NULL */
@@ -1273,6 +1295,18 @@ static struct animation_graph_weapon_class *gearbox_donor_seat_class(
 	}
 
 	return NULL;
+}
+
+/* whether a donor weapon class has an idle animation */
+static boolean gearbox_donor_class_idles(
+	struct gearbox_import const *import,
+	struct animation_graph_weapon_class const *weapon_class)
+{
+	struct animation_graph_animation_index const *idle =
+		weapon_class->animations.count <= _unit_weapon_class_animation_idle ? NULL :
+		gearbox_donor_element(import, &weapon_class->animations, _unit_weapon_class_animation_idle, sizeof(*idle));
+
+	return idle && idle->animation_index != NONE;
 }
 
 /* the place in the Xbox map's graph of the donor graph's animation: the
@@ -1398,9 +1432,9 @@ static boolean gearbox_graft_class(
 	return TRUE;
 }
 
-/* The items' weapons' classes the Xbox map's graph `map_graph` has none for,
-taken from the donor's graph of its name onto its seats. FALSE only when
-the map's tags cannot be given back as they were. */
+/* The items' weapons' classes the Xbox map's graph `map_graph` has none for
+(or an unfinished one), taken from the donor's graph of its name onto its
+seats. FALSE only when the map's tags cannot be given back as they were. */
 static boolean gearbox_graft_graph(
 	struct gearbox_import const *import,
 	struct animation_graph *map_graph,
@@ -1410,9 +1444,12 @@ static boolean gearbox_graft_graph(
 {
 	struct gearbox_graft *graft = malloc(sizeof(struct gearbox_graft));
 	struct animation_graph_weapon_class *classes[GEARBOX_MAXIMUM_WEAPON_CLASSES];
+	/* (each one's place in the seat's list it takes, or NONE: after them) */
+	long replacing[GEARBOX_MAXIMUM_WEAPON_CLASSES];
 	struct animation *animations;
 	long seat_index;
 	long grafted = 0;
+	long replaced = 0;
 	short index;
 
 	if (!graft)
@@ -1431,6 +1468,8 @@ static boolean gearbox_graft_graph(
 		struct animation_graph_unit_seat const *donor_seat = NULL;
 		struct animation_graph_weapon_class *seat_classes;
 		short class_count = 0;
+		short added_count = 0;
+		short appended = 0;
 		long donor_seat_index;
 
 		for (donor_seat_index = 0; donor_seat_index < donor->unit_seats.count && !donor_seat; donor_seat_index++)
@@ -1444,22 +1483,33 @@ static boolean gearbox_graft_graph(
 		for (index = 0; donor_seat && index < label_count; index++)
 		{
 			struct animation_graph_weapon_class *weapon_class;
+			long held = gearbox_xbox_seat_class(seat, labels[index]);
 			short known;
 
-			if (gearbox_xbox_seat_holds(seat, labels[index]))
+			if (held != NONE && !gearbox_xbox_class_unfinished(TAG_BLOCK_GET_ELEMENT(&seat->weapon_classes, held,
+				struct animation_graph_weapon_class)))
+			{
 				continue;
+			}
 			weapon_class = gearbox_donor_seat_class(import, donor_seat, labels[index]);
+			if (weapon_class && held != NONE && !gearbox_donor_class_idles(import, weapon_class))
+				weapon_class = NULL;
 			for (known = 0; weapon_class && known < class_count; known++)
 			{
 				if (classes[known] == weapon_class)
 					weapon_class = NULL;
 			}
-			if (weapon_class && seat->weapon_classes.count + class_count < GEARBOX_MAXIMUM_WEAPON_CLASSES)
+			if (weapon_class &&
+				(held != NONE || seat->weapon_classes.count + added_count < GEARBOX_MAXIMUM_WEAPON_CLASSES))
+			{
+				replacing[class_count] = held;
 				classes[class_count++] = weapon_class;
+				added_count += held == NONE;
+			}
 		}
 		if (!class_count)
 			continue;
-		seat_classes = gearbox_allocate((seat->weapon_classes.count + class_count) * sizeof(*seat_classes));
+		seat_classes = gearbox_allocate((seat->weapon_classes.count + added_count) * sizeof(*seat_classes));
 		if (!seat_classes)
 		{
 			graft->failed = TRUE;
@@ -1469,16 +1519,20 @@ static boolean gearbox_graft_graph(
 			memcpy(seat_classes, seat->weapon_classes.address, seat->weapon_classes.count * sizeof(*seat_classes));
 		for (index = 0; index < class_count && !graft->failed; index++)
 		{
-			if (!gearbox_graft_class(graft, classes[index], &seat_classes[seat->weapon_classes.count + index]))
+			struct animation_graph_weapon_class *copy = replacing[index] != NONE ? &seat_classes[replacing[index]] :
+				&seat_classes[seat->weapon_classes.count + appended++];
+
+			if (!gearbox_graft_class(graft, classes[index], copy))
 				graft->failed = TRUE;
 		}
-		if (graft->failed || !gearbox_block_replace(&seat->weapon_classes, seat->weapon_classes.count + class_count,
+		if (graft->failed || !gearbox_block_replace(&seat->weapon_classes, seat->weapon_classes.count + added_count,
 			seat_classes))
 		{
 			graft->failed = TRUE;
 			break;
 		}
 		grafted += class_count;
+		replaced += class_count - added_count;
 	}
 	/* the animations they play that the graph has none of, after its own */
 	if (!graft->failed && graft->added_count)
@@ -1514,6 +1568,7 @@ static boolean gearbox_graft_graph(
 		return FALSE;
 	}
 	gearbox_items_globals.grafted_classes += grafted;
+	gearbox_items_globals.replacing_classes += replaced;
 	free(graft);
 
 	return TRUE;
@@ -4173,9 +4228,9 @@ static boolean gearbox_import(
 			gearbox_items_globals.messaging_icons = import.messaging_icons != NONE &&
 				import.states[import.messaging_icons] != _donor_tag_unseen ? import.handles[import.messaging_icons] : NONE;
 			error(_error_silent,
-				"gearbox items: %ld tags added (%ld Halo PC bitmaps beside the map's of their names) and %ld of the map's replaced by Halo PC's; %ld vehicles and %ld netgame equipment placed; %ld weapon classes added to its animations; %ld HUD item message lists extended",
+				"gearbox items: %ld tags added (%ld Halo PC bitmaps beside the map's of their names) and %ld of the map's replaced by Halo PC's; %ld vehicles and %ld netgame equipment placed; %ld weapon classes added to its animations (%ld in place of its unfinished ones); %ld HUD item message lists extended",
 				added, own_named, replaced, vehicle_count, equipment_count, gearbox_items_globals.grafted_classes,
-				gearbox_items_globals.extended_string_lists);
+				gearbox_items_globals.replacing_classes, gearbox_items_globals.extended_string_lists);
 			success = TRUE;
 		}
 		else
