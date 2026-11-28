@@ -606,8 +606,9 @@ static const struct config_setting config_settings[] =
 		"gun to the game's multiplayer maps, where Halo PC placed them, from the\n"
 		"Halo PC maps in paths.custom_edition's maps folder (with\n"
 		"game.custom_edition on). The gametype's vehicle options place the\n"
-		"rocket warthogs, Banshees and Shades (PC, or custom counts; the default\n"
-		"set places the Xbox's vehicles alone), and its weapon set and loadout\n"
+		"rocket warthogs, Banshees and Shades (PC, custom counts, or the Xbox\n"
+		"menus' ALL; DEFAULT places the Xbox's vehicles alone), and its weapon\n"
+		"set and loadout\n"
 		"the weapons. Every\n"
 		"player of a network game needs the same; false: the Xbox's maps as\n"
 		"they are." },

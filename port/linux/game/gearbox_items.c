@@ -18,9 +18,11 @@ the tags they name in the grown table. Then the Halo PC map's placements of
 the items are added to the Xbox map's scenario: its rocket warthogs and
 Banshees, and the netgame equipment of its flamethrowers and fuel rod guns.
 
-The gametype decides what of them is placed: the default vehicle set places
-the Xbox map's own vehicles alone, and its PC set or custom counts place
-rocket warthogs and Banshees (game_engine_vehicle_placement_allowed); the
+The gametype decides what of them is placed: the PC menus' DEFAULT vehicle
+set places the Xbox map's own vehicles alone, and the PC set or custom counts
+place rocket warthogs and Banshees (game_engine_vehicle_placement_allowed),
+as does the Xbox menus' ALL, whose gametypes have no PC options (it is the PC
+set: game_variant_options_default); the
 weapon set remaps the weapons as it does the others, and a custom loadout
 can start players with them (game_engine.c).
 
@@ -76,8 +78,8 @@ and a machine whose value differs cannot join it (cache_files_map_present).
 /* ---------- constants */
 
 /* the import's own part of a map's version: a build that imports otherwise
-records another */
-#define GEARBOX_ITEMS_FORMAT 0x47425831UL
+records another (3: the Xbox menus' vehicle set ALL places them) */
+#define GEARBOX_ITEMS_FORMAT 0x47425833UL
 /* and with Gearbox's changes to the map (gearbox_map_change_find; 2: with
 Sidewinder's arrows, whose decals' tags are added to the table; 3: and the
 Banshee's flying ceilings; 4: Sidewinder's at 1; 5: its frames solid, and

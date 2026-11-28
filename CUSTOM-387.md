@@ -95,8 +95,10 @@ after a load), as their reviews asked.
   game's own multiplayer maps (`game.gearbox_items`, on): taken with their
   placements from the Halo PC map of the same name in that install, at load
   (`port/linux/game/gearbox_items.c`). The gametype's vehicle options place
-  the rocket warthogs and Banshees (PC, or counts; the default set places the
-  Xbox's vehicles alone); the weapons follow the weapon set (Classic leaves
+  the rocket warthogs and Banshees (PC, or counts, or the Xbox menus' VEHICLE
+  SET: ALL, which split screen plays from: a gametype without PC options
+  takes ALL as the PC set; the PC menus' DEFAULT places the Xbox's vehicles
+  alone); the weapons follow the weapon set (Classic leaves
   them out) and can be a custom loadout's. The Xbox's players could not hold
   the fuel rod gun, so Halo PC's player animations for it are added to the
   Xbox map's (its own are kept), and its pickup message to the HUD's. This

@@ -4268,8 +4268,13 @@ void game_variant_options_default(
 	options->radar_players = variant &&
 		!TEST_FLAG(variant->universal_variant.flags, _game_variant_draw_object_in_motion_sensor_bit) ?
 		_radar_players_none : _radar_players_all;
+	/* port: (the Xbox's vehicle set's ALL, its default, every vehicle the map
+	places: the PC set, which on a map given Halo PC's vehicles places them
+	too, gearbox_items.c. A gametype of the Xbox's menus has no PC options of
+	its own) */
 	options->vehicle_set[0] = options->vehicle_set[1] =
-		variant ? (byte)variant->universal_variant.vehicle_set : 0;
+		variant && variant->universal_variant.vehicle_set != _game_engine_vehicles_default ?
+		(byte)variant->universal_variant.vehicle_set : VARIANT_VEHICLE_SET_PC;
 	/* port: OpenCE's gametypes' options at their defaults, with no mode */
 	game_modes_options_default(options);
 
