@@ -9,6 +9,18 @@
 #include "../src/mcc_texture_bridge.h"
 #include <xtl.h>
 
+/* menu_tags.c's: a menu's picture of the game's ui.map, which an MCC map
+has not got (custom-387) */
+void const *menu_tags_bitmap_pixels(struct bitmap_data const *bitmap, unsigned long *bytes);
+
+/* the converted pixels of the MCC map's bitmap, or those read of the
+game's ui.map for a menu's copy of its bitmap; NULL for neither */
+static void const *mcc_texture_pixels(struct bitmap_data const *bitmap,unsigned long *bytes,int *coverage)
+{
+    void const *pixels=mcc_cache_bitmap_pixels(bitmap,bytes,coverage);
+    return pixels ? pixels : menu_tags_bitmap_pixels(bitmap,bytes);
+}
+
 void *mcc_texture_cache_get(struct bitmap_data const *bitmap,boolean load)
 {
     static long const formats[2][18]={
@@ -29,14 +41,14 @@ void *mcc_texture_cache_get(struct bitmap_data const *bitmap,boolean load)
         /* CPU object lighting samples the same packed pixels after asking
          * the hardware cache whether the lightmap/diffuse map is ready. */
         if (!bitmap->base_address) {
-            pixels=mcc_cache_bitmap_pixels(bitmap,&bytes,NULL);
+            pixels=mcc_texture_pixels(bitmap,&bytes,NULL);
             if (!pixels) return NULL;
             ((struct bitmap_data *)bitmap)->base_address=(void *)pixels;
         }
         return registered;
     }
     if (!load) return NULL;
-    pixels=mcc_cache_bitmap_pixels(bitmap,&bytes,&coverage);
+    pixels=mcc_texture_pixels(bitmap,&bytes,&coverage);
     if (!pixels || bitmap->format<0 || bitmap->format>=18) return NULL;
     linear=(bitmap->flags&(1<<4))!=0;
     if (formats[linear][bitmap->format]<0) return NULL;

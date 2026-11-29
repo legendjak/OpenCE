@@ -30,7 +30,8 @@ pictures, sounds and screens) are none, and no screen pauses the game (a
 network game's clock runs on). A picture of ui.map's (the Xbox's Controller
 Setup's of the profile's button settings, which Edit Profile Settings shows
 for GAMEPADS) is read from the game's ui.map, once a run (ui_map_frames:
-custom-387), and drawn as ui.map draws it; one it cannot read is blank.
+custom-387), and drawn as ui.map draws it (on an MCC map by its texture
+cache, mcc_texture_cache.c); one it cannot read is blank.
 
 So does a single-player campaign's map (pause_campaign_patch), whose screens
 pause it as its pause menu does, and a network co-op game's, whose pause
@@ -83,6 +84,7 @@ char const *pc_menu_game_data_input_name(long function_index);
 boolean pc_menu_tag(long tag_index);
 boolean pc_menu_frame_placement(struct bitmap_data const *bitmap, short *x, short *y, short *width, short *height);
 boolean menu_tags_bitmap_read(struct bitmap_data *bitmap, void *buffer);
+void const *menu_tags_bitmap_pixels(struct bitmap_data const *bitmap, unsigned long *bytes);
 /* xbox_textures.c's */
 void halo_custom_edition_texels_channels(void const *texels, unsigned char channel_order);
 
@@ -969,8 +971,7 @@ static boolean ui_map_frame_take(struct halo_menu_frame const *data, struct bitm
 {
 	long index;
 
-	/* (an MCC map's textures are its texture cache's own) */
-	if (mcc_cache_tags_loaded() || ui_map_frames.copy_count >= MAXIMUM_UI_MAP_FRAMES)
+	if (ui_map_frames.copy_count >= MAXIMUM_UI_MAP_FRAMES)
 		return FALSE;
 	ui_map_frames_read();
 	for (index = 0; index < ui_map_frames.count; index++)
@@ -2835,12 +2836,12 @@ boolean pc_menu_tag(
 /* where in its widget, and how large, a frame of ui.map's that a menu file
 scales is drawn (<frame map=... width= height= x= y=>); FALSE for any other
 bitmap, drawn as it is (ui_widget.c) */
-/* The texture cache's read of a bitmap's pixels: a menu bitmap's that is a
-copy of the game's ui.map's (in a game map) served from what was read, and
-TRUE; FALSE for any other. */
-boolean menu_tags_bitmap_read(
-	struct bitmap_data *bitmap,
-	void *buffer)
+/* The pixels of a menu bitmap that is a copy of the game's ui.map's (in a
+game map: what was read of them), and how many bytes; NULL for any other
+bitmap. */
+void const *menu_tags_bitmap_pixels(
+	struct bitmap_data const *bitmap,
+	unsigned long *bytes)
 {
 	long index;
 
@@ -2850,14 +2851,31 @@ boolean menu_tags_bitmap_read(
 		{
 			long frame = ui_map_frames.copy_frames[index];
 
-			memcpy(buffer, ui_map_frames.pixels[frame], (size_t)ui_map_frames.bitmaps[frame].pixels_size);
-			/* (the renderer told the address holds the Xbox's channels: it
-			keeps the order of a Halo PC bitmap read there before) */
-			halo_custom_edition_texels_channels(buffer, _custom_edition_channels_xbox);
-			return TRUE;
+			*bytes = (unsigned long)ui_map_frames.bitmaps[frame].pixels_size;
+			return ui_map_frames.pixels[frame];
 		}
 	}
-	return FALSE;
+	*bytes = 0;
+	return NULL;
+}
+
+/* The texture cache's read of a bitmap's pixels: a menu bitmap's that is a
+copy of the game's ui.map's served from what was read, and TRUE; FALSE for
+any other. */
+boolean menu_tags_bitmap_read(
+	struct bitmap_data *bitmap,
+	void *buffer)
+{
+	unsigned long bytes;
+	void const *pixels = menu_tags_bitmap_pixels(bitmap, &bytes);
+
+	if (!pixels)
+		return FALSE;
+	memcpy(buffer, pixels, (size_t)bytes);
+	/* (the renderer told the address holds the Xbox's channels: it keeps
+	the order of a Halo PC bitmap read there before) */
+	halo_custom_edition_texels_channels(buffer, _custom_edition_channels_xbox);
+	return TRUE;
 }
 
 boolean pc_menu_frame_placement(

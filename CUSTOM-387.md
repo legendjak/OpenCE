@@ -257,7 +257,9 @@ after a load), as their reviews asked.
   (the Xbox's controller with the profile's button layout) was blank there,
   as a game map has not got them. They are read from the game's own
   `ui.map` once a run, at the first game map (`menu_tags.c`, with
-  `xbox_shaders.c`'s reader of the Xbox's maps).
+  `xbox_shaders.c`'s reader of the Xbox's maps), on the Xbox's, Halo PC's,
+  Custom Edition and MCC maps alike (an MCC map's texture cache draws them
+  from what was read: `mcc_texture_cache.c`).
 - Text chat in public internet games a player hosts (listed in the server
   browser), as the host's TEXT CHAT says (`network.public_text_chat`, on).
   The main build keeps such games without chat, on the host and on every
