@@ -34,6 +34,10 @@ values that index the renderer's tables in their ranges, as the tag
 validator checks a map's (tag_schema_render.c); the bitmaps' fields are the
 texture cache's to check, as a map's are (xbox_texture_cache.c). What
 cannot be read leaves Halo PC's shader (logged once).
+
+Its reading of the game's maps also gives others an Xbox map's bitmaps
+(xbox_map_bitmaps_read): the menus' pictures of ui.map's, which a game map
+has not got (menu_tags.c).
 */
 
 /* ---------- headers */
@@ -958,6 +962,68 @@ void xbox_shaders_tags_unloaded(
 		xbox_shaders.shaders[swap_index].installed = FALSE;
 
 	return;
+}
+
+long xbox_map_bitmaps_read(
+	char const *map_name,
+	long count,
+	char const *const *names,
+	short const *indices,
+	struct bitmap_data *bitmaps,
+	byte **pixels)
+{
+	struct xbox_map map;
+	struct xbox_map_piece *pieces = NULL;
+	long piece_count = 0;
+	long index;
+
+	for (index = 0; index < count; index++)
+		pixels[index] = NULL;
+	if (count <= 0 || !xbox_map_read(map_name, &map))
+		return 0;
+	pieces = malloc((size_t)count * sizeof(*pieces));
+	for (index = 0; pieces && index < count; index++)
+	{
+		long xbox_index = xbox_tag_find(&map, 'bitm', names[index]);
+		struct cache_file_tag_instance const *instance = xbox_instance(&map, xbox_index);
+		struct bitmap_group const *group = instance ?
+			xbox_tags_at(&map, (unsigned long)instance->base_address, sizeof(*group)) : NULL;
+		struct bitmap_data const *data = group && indices[index] >= 0 && indices[index] < group->bitmaps.count ?
+			xbox_tags_at(&map, (unsigned long)group->bitmaps.address + (unsigned long)indices[index] * sizeof(*data),
+				sizeof(*data)) : NULL;
+
+		if (!data || data->pixels_offset < 0 || data->pixels_size <= 0 || data->pixels_size > MAXIMUM_PIXELS_BYTES ||
+			(unsigned long)data->pixels_offset > map.size ||
+			(unsigned long)data->pixels_size > map.size - (unsigned long)data->pixels_offset ||
+			(pixels[index] = malloc((size_t)data->pixels_size)) == NULL)
+		{
+			continue;
+		}
+		bitmaps[index] = *data;
+		bitmaps[index].tag_index = NONE;
+		bitmaps[index].cache_block_index = NONE;
+		bitmaps[index].hardware_format = NULL;
+		bitmaps[index].base_address = NULL;
+		pieces[piece_count].offset = (unsigned long)data->pixels_offset;
+		pieces[piece_count].size = (unsigned long)data->pixels_size;
+		pieces[piece_count].bytes = pixels[index];
+		piece_count++;
+	}
+	free(map.tags);
+	if (!pieces || (piece_count && !xbox_map_pieces_read(map_name, pieces, piece_count)))
+	{
+		for (index = 0; index < count; index++)
+		{
+			if (pixels[index])
+				free(pixels[index]);
+			pixels[index] = NULL;
+		}
+		piece_count = 0;
+	}
+	if (pieces)
+		free(pieces);
+
+	return piece_count;
 }
 
 boolean xbox_shaders_read(

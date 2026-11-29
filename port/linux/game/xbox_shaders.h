@@ -27,4 +27,18 @@ boolean xbox_shaders_read(
 	long size,
 	void *buffer);
 
+/* The bitmaps `indices[i]` of the bitmap tags `names[i]` of the game's map
+`map_name` (an Xbox map, in its maps folder): each one's fields into
+`bitmaps[i]` (its tag, cache block and texture none) and its pixels into a
+buffer of its own, `pixels[i]` (the caller's to free; NULL for one the map
+has not got, or when its pixels cannot be read). How many were read. */
+struct bitmap_data;
+long xbox_map_bitmaps_read(
+	char const *map_name,
+	long count,
+	char const *const *names,
+	short const *indices,
+	struct bitmap_data *bitmaps,
+	byte **pixels);
+
 #endif

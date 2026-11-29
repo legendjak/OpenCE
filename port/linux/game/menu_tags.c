@@ -26,8 +26,11 @@ is let go in scenario_tags_unload, before the next map's tags load.
 
 A multiplayer map gets them too, for its in-game pause menu's SETTINGS
 (pause_patch): there the map's tags they name that it has not (ui.map's
-pictures, sounds and screens) are none, a missing picture drawn blank, and
-no screen pauses the game (a network game's clock runs on).
+pictures, sounds and screens) are none, and no screen pauses the game (a
+network game's clock runs on). A picture of ui.map's (the Xbox's Controller
+Setup's of the profile's button settings, which Edit Profile Settings shows
+for GAMEPADS) is read from the game's ui.map, once a run (ui_map_frames:
+custom-387), and drawn as ui.map draws it; one it cannot read is blank.
 
 So does a single-player campaign's map (pause_campaign_patch), whose screens
 pause it as its pause menu does, and a network co-op game's, whose pause
@@ -46,6 +49,8 @@ menu gets FRIENDLY FIRE too.
 #include "mcc_cache.h"
 #include "mcc_menu_preview.h"
 #include "custom_edition_cache.h"
+#include "cache_file_formats.h"
+#include "xbox_shaders.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -77,6 +82,9 @@ char const *pc_menu_function_name(long function_index);
 char const *pc_menu_game_data_input_name(long function_index);
 boolean pc_menu_tag(long tag_index);
 boolean pc_menu_frame_placement(struct bitmap_data const *bitmap, short *x, short *y, short *width, short *height);
+boolean menu_tags_bitmap_read(struct bitmap_data *bitmap, void *buffer);
+/* xbox_textures.c's */
+void halo_custom_edition_texels_channels(void const *texels, unsigned char channel_order);
 
 /* ---------- constants */
 
@@ -89,8 +97,12 @@ adds to */
 /* the tags pause_patch or pause_campaign_patch adds: two buttons and their
 texts (SETTINGS, and END GAME or FRIENDLY FIRE) */
 #define PAUSE_PATCH_TAGS 4
-/* what a frame of ui.map's is drawn as in a game map, which has not got it */
+/* what a frame of ui.map's is drawn as in a game map, which has not got it,
+when the game's ui.map cannot give it (ui_map_frames) */
 #define BLANK_PNG "ce/port/blank__0.png"
+/* the game's ui.map, and the most of its frames the menus draw */
+#define UI_MAP_NAME "ui"
+#define MAXIMUM_UI_MAP_FRAMES 32
 #define UI_WIDGET_DEFINITION_TAG 'DeLa'
 #define UNICODE_STRING_LIST_TAG 'ustr'
 #define FONT_TAG 'font'
@@ -464,6 +476,24 @@ static struct
 	boolean loaded;
 	char root[300];
 } menu_tags;
+
+/* the frames of ui.map's that the menus draw, read from the game's ui.map
+for a game map's menus, once a run (ui_map_frames_read: the map's name and
+frame of each, its fields and pixels), and the menus' bitmaps that are
+copies of them, until the map unloads (their pixels served to the texture
+cache: menu_tags_bitmap_read) */
+static struct
+{
+	boolean read;
+	long count;
+	char *names[MAXIMUM_UI_MAP_FRAMES];
+	short indices[MAXIMUM_UI_MAP_FRAMES];
+	struct bitmap_data bitmaps[MAXIMUM_UI_MAP_FRAMES];
+	byte *pixels[MAXIMUM_UI_MAP_FRAMES];
+	struct bitmap_data const *copies[MAXIMUM_UI_MAP_FRAMES];
+	long copy_frames[MAXIMUM_UI_MAP_FRAMES];
+	long copy_count;
+} ui_map_frames;
 
 /* the build under way */
 static struct
@@ -878,6 +908,86 @@ static long spinner_split(struct halo_menu_widget const *widget, boolean values,
 	return count;
 }
 
+/* a frame of ui.map's that the file scales: where, and at what size, it is
+drawn (pc_menu_frame_placement) */
+static void frame_placement_add(struct bitmap_data const *bitmap, struct halo_menu_frame const *data)
+{
+	struct menu_frame_placement *placements;
+
+	if (data->width <= 0 || data->height <= 0 || data->width > 2048 || data->height > 2048)
+		return;
+	placements = realloc(menu_tags.placements, (menu_tags.placement_count + 1) * sizeof(*menu_tags.placements));
+	if (!placements)
+		return;
+	menu_tags.placements = placements;
+	placements[menu_tags.placement_count].bitmap = bitmap;
+	placements[menu_tags.placement_count].x = (short)PIN(data->x, -2048, 2048);
+	placements[menu_tags.placement_count].y = (short)PIN(data->y, -2048, 2048);
+	placements[menu_tags.placement_count].width = (short)data->width;
+	placements[menu_tags.placement_count].height = (short)data->height;
+	menu_tags.placement_count++;
+}
+
+/* every frame of ui.map's that the menus draw, read from the game's ui.map,
+the first time a game map's menus are built (logged) */
+static void ui_map_frames_read(void)
+{
+	long frame, read;
+
+	if (ui_map_frames.read)
+		return;
+	ui_map_frames.read = TRUE;
+	for (frame = 0; frame < build.menus->frame_count && ui_map_frames.count < MAXIMUM_UI_MAP_FRAMES; frame++)
+	{
+		struct halo_menu_frame const *data = &build.menus->frames[frame];
+		long known;
+
+		if (!data->map || data->index < 0 || data->index > SHORT_MAX)
+			continue;
+		for (known = 0; known < ui_map_frames.count; known++)
+		{
+			if (ui_map_frames.indices[known] == data->index && !strcmp(ui_map_frames.names[known], data->map))
+				break;
+		}
+		if (known < ui_map_frames.count)
+			continue;
+		ui_map_frames.names[ui_map_frames.count] = malloc(strlen(data->map) + 1);
+		if (!ui_map_frames.names[ui_map_frames.count])
+			break;
+		strcpy(ui_map_frames.names[ui_map_frames.count], data->map);
+		ui_map_frames.indices[ui_map_frames.count++] = (short)data->index;
+	}
+	read = xbox_map_bitmaps_read(UI_MAP_NAME, ui_map_frames.count, (char const *const *)ui_map_frames.names,
+		ui_map_frames.indices, ui_map_frames.bitmaps, ui_map_frames.pixels);
+	platform_log("menus: %ld of the %ld pictures of ui.map's they draw read from the game's ui.map, for a game map's",
+		read, ui_map_frames.count);
+}
+
+/* a frame of ui.map's in a game map that has not got it: a copy of the
+game's ui.map's bitmap, its pixels what was read (FALSE: none was) */
+static boolean ui_map_frame_take(struct halo_menu_frame const *data, struct bitmap_data *bitmap, long tag_index)
+{
+	long index;
+
+	/* (an MCC map's textures are its texture cache's own) */
+	if (mcc_cache_tags_loaded() || ui_map_frames.copy_count >= MAXIMUM_UI_MAP_FRAMES)
+		return FALSE;
+	ui_map_frames_read();
+	for (index = 0; index < ui_map_frames.count; index++)
+	{
+		if (ui_map_frames.pixels[index] && ui_map_frames.indices[index] == data->index &&
+			!strcmp(ui_map_frames.names[index], data->map))
+		{
+			*bitmap = ui_map_frames.bitmaps[index];
+			bitmap->tag_index = tag_index;
+			ui_map_frames.copies[ui_map_frames.copy_count] = bitmap;
+			ui_map_frames.copy_frames[ui_map_frames.copy_count++] = index;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 static void *bitmap_build(struct halo_menu_bitmap const *source, long tag_index)
 {
 	struct bitmap_group *group = allocate(sizeof(struct bitmap_group));
@@ -906,10 +1016,16 @@ static void *bitmap_build(struct halo_menu_bitmap const *source, long tag_index)
 		long width = data->width, height = data->height;
 
 		/* (a frame of the map's: a copy of its bitmap, which the texture cache
-		loads from the map as its own; in a game map that has not got it,
+		loads from the map as its own; in a game map that has not got it, a
+		copy of the game's ui.map's, its pixels read from there, else
 		nothing) */
 		if (data->map && build.game_map && tag_loaded(BITMAP_GROUP_TAG, data->map) == NONE)
 		{
+			if (ui_map_frame_take(data, bitmap, tag_index))
+			{
+				frame_placement_add(bitmap, data);
+				continue;
+			}
 			png = BLANK_PNG;
 			width = height = PLACEHOLDER_SIZE;
 		}
@@ -931,22 +1047,7 @@ static void *bitmap_build(struct halo_menu_bitmap const *source, long tag_index)
 			bitmap->base_address = NULL;
 			/* (scaled to a size of the file's: the texture stays the map's,
 			drawn smaller or larger, ui_widget.c) */
-			if (data->width > 0 && data->height > 0 && data->width <= 2048 && data->height <= 2048)
-			{
-				struct menu_frame_placement *placements = realloc(menu_tags.placements,
-					(menu_tags.placement_count + 1) * sizeof(*menu_tags.placements));
-
-				if (placements)
-				{
-					menu_tags.placements = placements;
-					placements[menu_tags.placement_count].bitmap = bitmap;
-					placements[menu_tags.placement_count].x = (short)PIN(data->x, -2048, 2048);
-					placements[menu_tags.placement_count].y = (short)PIN(data->y, -2048, 2048);
-					placements[menu_tags.placement_count].width = (short)data->width;
-					placements[menu_tags.placement_count].height = (short)data->height;
-					menu_tags.placement_count++;
-				}
-			}
+			frame_placement_add(bitmap, data);
 			continue;
 		}
 
@@ -1509,6 +1610,8 @@ static void menu_tags_release(void)
 	if (menu_tags.settings)
 		free(menu_tags.settings);
 	memset(&menu_tags, 0, sizeof(menu_tags));
+	/* (what was read of ui.map stays for the next map's) */
+	ui_map_frames.copy_count = 0;
 }
 
 /* ---------- public code */
@@ -2732,6 +2835,31 @@ boolean pc_menu_tag(
 /* where in its widget, and how large, a frame of ui.map's that a menu file
 scales is drawn (<frame map=... width= height= x= y=>); FALSE for any other
 bitmap, drawn as it is (ui_widget.c) */
+/* The texture cache's read of a bitmap's pixels: a menu bitmap's that is a
+copy of the game's ui.map's (in a game map) served from what was read, and
+TRUE; FALSE for any other. */
+boolean menu_tags_bitmap_read(
+	struct bitmap_data *bitmap,
+	void *buffer)
+{
+	long index;
+
+	for (index = 0; index < ui_map_frames.copy_count; index++)
+	{
+		if (ui_map_frames.copies[index] == bitmap)
+		{
+			long frame = ui_map_frames.copy_frames[index];
+
+			memcpy(buffer, ui_map_frames.pixels[frame], (size_t)ui_map_frames.bitmaps[frame].pixels_size);
+			/* (the renderer told the address holds the Xbox's channels: it
+			keeps the order of a Halo PC bitmap read there before) */
+			halo_custom_edition_texels_channels(buffer, _custom_edition_channels_xbox);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 boolean pc_menu_frame_placement(
 	struct bitmap_data const *bitmap,
 	short *x,

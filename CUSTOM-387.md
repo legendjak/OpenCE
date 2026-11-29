@@ -252,6 +252,12 @@ after a load), as their reviews asked.
   video, network and about pictures, and EDIT MULTIPLAYER GAMETYPE's change
   name, item, vehicle and teamplay options and its OK. They are 3D renders
   (`port/assets/menus/NON_HANDDRAWN.md`), which the project does not ship.
+- The pause menu's SETTINGS shows the pictures the menus take from the
+  Xbox's `ui.map` in a game too: EDIT PROFILE SETTINGS' GAMEPADS picture
+  (the Xbox's controller with the profile's button layout) was blank there,
+  as a game map has not got them. They are read from the game's own
+  `ui.map` once a run, at the first game map (`menu_tags.c`, with
+  `xbox_shaders.c`'s reader of the Xbox's maps).
 - Text chat in public internet games a player hosts (listed in the server
   browser), as the host's TEXT CHAT says (`network.public_text_chat`, on).
   The main build keeps such games without chat, on the host and on every
