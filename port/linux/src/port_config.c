@@ -355,6 +355,11 @@ static const struct config_setting config_settings[] =
 		"E3 2003 trailer shows it: its texture's reflection mask is used (Halo PC\n"
 		"leaves it unused, and the gun dark blue-grey). Read as a map loads;\n"
 		"false: Halo PC's." },
+	{ "display.all_tracers", _config_boolean, "true", "HALO_ALL_TRACERS", _environment_value, _platform_all,
+		"Every round a weapon fires is a tracer, its trail drawn: a Covenant\n"
+		"dropship's, turret's or plasma rifle's bolts, a rifle's bullets. False:\n"
+		"as the Xbox drew them, one round in a few (every 4th bolt of those) with\n"
+		"its trail. Only how they look changes." },
 	{ "display.structure_culling", _config_integer, "31", "HALO_STRUCTURE_CULLING", _environment_value,
 		_platform_all,
 		"Which tests skip the level's triangles the camera cannot see, as bits\n"

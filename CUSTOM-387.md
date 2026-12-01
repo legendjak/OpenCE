@@ -230,6 +230,12 @@ after a load), as their reviews asked.
   is as Gearbox made it (one 16-bit bitmap, its color channels empty,
   checked as it loads) (`port/linux/game/custom_edition_bitmaps.c`). This
   picks a tag by name too.
+- Every round a weapon fires is drawn with its trail (`display.all_tracers`,
+  on): every bolt of a Covenant dropship's gun, a plasma turret or a plasma
+  rifle, every bullet of a rifle with a trail. The Xbox draws only the
+  weapon's tracers so, one round in its "rounds between tracers" plus one
+  (every 4th bolt of those), and the rest without a trail. Only the look
+  changes, so the setting can differ between the machines of a network game.
 - Halo PC's six maps of its own (Ice Fields, Death Island, Danger Canyon,
   Infinity, Timberland, Gephyrophobia), found in `paths.custom_edition`'s
   maps, are listed under MULTIPLAYER after the Xbox's maps, with Halo PC's

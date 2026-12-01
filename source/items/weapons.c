@@ -244,6 +244,8 @@ symbols in this file:
 
 /* port/linux/game/pal_tags.c's */
 short pal_tags_first_person_frames(long graph_index, short animation_index, short frames);
+/* port: port_config.c's */
+int config_boolean(const char *name);
 
 /* ---------- constants */
 
@@ -2663,7 +2665,13 @@ static void trigger_create_projectiles(
 					{
 						projectile_set_target_object_index(projectile_object_index, target_object_index);
 					}
-					if (!tracer)
+					/* port: but with display.all_tracers every round is a
+					tracer, its trail drawn (custom-387; the Xbox drew one
+					round in rounds_between_tracers + 1 so: every 4th of a
+					plasma rifle's, a Covenant turret's or a dropship's
+					bolts). Only what is drawn: the trail and the projectile's
+					tracer function */
+					if (!tracer && !config_boolean("display.all_tracers"))
 					{
 						projectile_kill_tracer(projectile_object_index);
 					}
