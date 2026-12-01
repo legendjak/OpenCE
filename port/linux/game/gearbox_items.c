@@ -68,6 +68,7 @@ and a machine whose value differs cannot join it (cache_files_map_present).
 #include "effects/decal_definitions.h"
 #include "structures/structures.h"
 #include "rasterizer/rasterizer_geometry.h"
+#include "rasterizer/rasterizer_swizzle.h"
 #include "render/render.h"
 
 #include <ctype.h>
@@ -2000,7 +2001,24 @@ static struct
 	struct gearbox_structure_bsp_header *header;
 	unsigned long size;
 	boolean in_use;
+	/* (lit as the Xbox's once: gearbox_items_structure_bsp_relight) */
+	boolean relit;
 } gearbox_map_bsp;
+
+/* (the most lightmap pages gearbox_items_structure_bsp_relight reads) */
+#define MAXIMUM_GEARBOX_RELIGHT_PAGES 64
+
+/* Halo PC's lightmap pages lit as the Xbox's, served in place of its pixels
+until the map unloads (gearbox_items_read) */
+static struct
+{
+	long handle;
+	short page_count;
+	long offsets[MAXIMUM_GEARBOX_RELIGHT_PAGES];
+	long bytes[MAXIMUM_GEARBOX_RELIGHT_PAGES];
+	word *pages[MAXIMUM_GEARBOX_RELIGHT_PAGES];
+	byte *block;
+} gearbox_relit = { NONE };
 
 /* the changes Gearbox made to the map (its file's name), or NULL: none, or
 game.gearbox_map_changes off */
@@ -4372,6 +4390,10 @@ void gearbox_items_tags_unloaded(
 	custom_edition_cache_donor_unload();
 	/* (Halo PC's structure bsp was in the donor's tag cache) */
 	memset(&gearbox_map_bsp, 0, sizeof(gearbox_map_bsp));
+	if (gearbox_relit.block)
+		free(gearbox_relit.block);
+	memset(&gearbox_relit, 0, sizeof(gearbox_relit));
+	gearbox_relit.handle = NONE;
 	memset(&gearbox_map_arrows, 0, sizeof(gearbox_map_arrows));
 	gearbox_frames_release();
 	if (gearbox_barriers.data)
@@ -4388,6 +4410,937 @@ boolean gearbox_items_loaded(
 	void)
 {
 	return gearbox_items_globals.loaded;
+}
+
+/* ---- the Xbox's lighting on Gearbox's level (display.xbox_lightmaps).
+Halo PC's structure bsp of Blood Gulch and Battle Creek is the Xbox's mesh
+with a few corners moved (Battle Creek's side windows, Blood Gulch's
+cliff), lit by Gearbox's radiosity: its lightmaps, and the direction the
+light comes from at each vertex, which the bump maps are shaded by, are
+Gearbox's, paged otherwise than the Xbox's. With the setting the Xbox's
+light is taken onto Halo PC's level as it is swapped in, before its
+vertices are compressed: each texel of its lightmaps is the Xbox's lightmap
+where the Xbox's level has that surface (one of its triangles facing the
+same way within GEARBOX_RELIGHT_SAME of the texel's place, the one of the
+same shader first), and each vertex's light direction the Xbox's there;
+where Gearbox moved the surface, the nearest of the Xbox's surfaces facing
+the same way (within GEARBOX_RELIGHT_NEAR) gives them. Texels by a triangle
+(which filtering reads) are its edge's; those around them their
+neighbours'. Halo PC's pages keep their sizes and layout, and are served in
+place of its pixels (gearbox_items_read). What finds no surface keeps
+Gearbox's light. Only how the level looks changes. */
+
+#define GEARBOX_RELIGHT_CELL 4.0f
+#define GEARBOX_RELIGHT_SAME 0.05f
+#define GEARBOX_RELIGHT_NEAR 3.0f
+/* (the least cosine between the two surfaces' normals) */
+#define GEARBOX_RELIGHT_FACING 0.7f
+/* (how far, in texels, a texel outside a triangle is its edge's) */
+#define GEARBOX_RELIGHT_EDGE 1.5f
+#define GEARBOX_RELIGHT_DILATION 4
+#define MAXIMUM_GEARBOX_RELIGHT_TRIANGLES 0x10000
+#define MAXIMUM_GEARBOX_RELIGHT_CELLS 0x40000
+#define MAXIMUM_GEARBOX_RELIGHT_TEXELS 0x100000
+/* (bitmaps.c's: a lightmap's format, and its pixels in Morton order) */
+#define GEARBOX_LIGHTMAP_FORMAT_R5G6B5 6
+#define GEARBOX_BITMAP_SWIZZLED_BIT 3
+#define GEARBOX_BITMAP_TYPE_2D 0
+
+/* one of the Xbox level's lit triangles */
+struct gearbox_relight_triangle
+{
+	real_point3d corners[3];
+	real_vector3d normal;
+	real_point2d texcoords[3];
+	real_vector3d incident[3];
+	long shader;
+	short page;
+};
+
+/* the Xbox's level and lightmaps, read for the swap */
+struct gearbox_relight_source
+{
+	struct gearbox_relight_triangle *triangles;
+	long triangle_count;
+	long *cell_starts;
+	long *cell_items;
+	real x0, y0;
+	long cells_x, cells_y;
+	short page_count;
+	short widths[MAXIMUM_GEARBOX_RELIGHT_PAGES];
+	short heights[MAXIMUM_GEARBOX_RELIGHT_PAGES];
+	/* (unswizzled, rows of r5g6b5) */
+	word *pages[MAXIMUM_GEARBOX_RELIGHT_PAGES];
+};
+
+
+/* `count` elements of `size` bytes at the Xbox address `address` of the
+Xbox's structure bsp read to `data` (it is loaded at `base`, `bytes` long),
+or NULL */
+static void *gearbox_relight_xbox_at(
+	byte *data,
+	unsigned long base,
+	unsigned long bytes,
+	unsigned long address,
+	long count,
+	long size)
+{
+	unsigned long offset = address - base;
+
+	if (!data || count < 0 || size <= 0 || address < base || offset > bytes ||
+		(unsigned long)count > (bytes - offset) / (unsigned long)size)
+	{
+		return NULL;
+	}
+
+	return data + offset;
+}
+
+/* `count` elements of `size` bytes at an address of Halo PC's structure
+bsp (gearbox_map_bsp), or NULL */
+static void *gearbox_relight_pc_at(
+	void const *address,
+	long count,
+	long size)
+{
+	unsigned long base = (unsigned long)gearbox_map_bsp.header;
+	unsigned long offset = (unsigned long)address - base;
+
+	if (!gearbox_map_bsp.header || count < 0 || size <= 0 || (unsigned long)address < base ||
+		offset > gearbox_map_bsp.size || (unsigned long)count > (gearbox_map_bsp.size - offset) / (unsigned long)size)
+	{
+		return NULL;
+	}
+
+	return (void *)address;
+}
+
+/* the game's read of `size` bytes at `offset` of the open map (or a tag's
+pixels), waited for: FALSE if it failed */
+static boolean gearbox_relight_read(
+	long tag_index,
+	long offset,
+	long size,
+	void *buffer)
+{
+	boolean done = FALSE;
+
+	if (offset < 0 || size <= 0)
+		return FALSE;
+	cache_file_read(tag_index, offset, size, buffer, &done, TRUE);
+	while (!done)
+		SwitchToThread();
+
+	return done == TRUE;
+}
+
+/* a buffer of the allocator's for `bytes`, rounded up to the reads'
+sectors (cache_file_read reads whole ones) */
+static void *gearbox_relight_allocate(
+	long bytes)
+{
+	void *buffer = bytes > 0 ? malloc(((unsigned long)bytes | 0x1FF) + 1 + 0x200) : NULL;
+
+	if (buffer)
+		memset(buffer, 0, ((unsigned long)bytes | 0x1FF) + 1 + 0x200);
+
+	return buffer;
+}
+
+static void gearbox_relight_source_free(
+	struct gearbox_relight_source *source)
+{
+	short page;
+
+	if (source->triangles)
+		free(source->triangles);
+	if (source->cell_starts)
+		free(source->cell_starts);
+	if (source->cell_items)
+		free(source->cell_items);
+	for (page = 0; page < source->page_count; page++)
+	{
+		if (source->pages[page])
+			free(source->pages[page]);
+	}
+	memset(source, 0, sizeof(*source));
+}
+
+/* the cells (GEARBOX_RELIGHT_CELL wide, in x and y) a box of the level
+overlaps */
+static void gearbox_relight_cell_range(
+	struct gearbox_relight_source const *source,
+	real min_x,
+	real max_x,
+	real min_y,
+	real max_y,
+	long *x0,
+	long *x1,
+	long *y0,
+	long *y1)
+{
+	*x0 = (long)((min_x - source->x0) / GEARBOX_RELIGHT_CELL);
+	*x1 = (long)((max_x - source->x0) / GEARBOX_RELIGHT_CELL);
+	*y0 = (long)((min_y - source->y0) / GEARBOX_RELIGHT_CELL);
+	*y1 = (long)((max_y - source->y0) / GEARBOX_RELIGHT_CELL);
+	*x0 = PIN(*x0, 0, source->cells_x - 1);
+	*x1 = PIN(*x1, 0, source->cells_x - 1);
+	*y0 = PIN(*y0, 0, source->cells_y - 1);
+	*y1 = PIN(*y1, 0, source->cells_y - 1);
+}
+
+static void gearbox_relight_triangle_cells(
+	struct gearbox_relight_source const *source,
+	struct gearbox_relight_triangle const *triangle,
+	long *x0,
+	long *x1,
+	long *y0,
+	long *y1)
+{
+	real min_x = triangle->corners[0].x, max_x = min_x, min_y = triangle->corners[0].y, max_y = min_y;
+	short corner;
+
+	for (corner = 1; corner < 3; corner++)
+	{
+		min_x = MIN(min_x, triangle->corners[corner].x);
+		max_x = MAX(max_x, triangle->corners[corner].x);
+		min_y = MIN(min_y, triangle->corners[corner].y);
+		max_y = MAX(max_y, triangle->corners[corner].y);
+	}
+	gearbox_relight_cell_range(source, min_x - GEARBOX_RELIGHT_SAME, max_x + GEARBOX_RELIGHT_SAME,
+		min_y - GEARBOX_RELIGHT_SAME, max_y + GEARBOX_RELIGHT_SAME, x0, x1, y0, y1);
+}
+
+/* the source's triangles filed by the cells they overlap: FALSE if there
+are too many */
+static boolean gearbox_relight_grid(
+	struct gearbox_relight_source *source)
+{
+	real min_x = 1.0e9f, min_y = 1.0e9f, max_x = -1.0e9f, max_y = -1.0e9f;
+	long index, cells, total, *fill;
+
+	for (index = 0; index < source->triangle_count; index++)
+	{
+		short corner;
+
+		for (corner = 0; corner < 3; corner++)
+		{
+			min_x = MIN(min_x, source->triangles[index].corners[corner].x);
+			max_x = MAX(max_x, source->triangles[index].corners[corner].x);
+			min_y = MIN(min_y, source->triangles[index].corners[corner].y);
+			max_y = MAX(max_y, source->triangles[index].corners[corner].y);
+		}
+	}
+	if (!source->triangle_count || max_x - min_x > 4096.0f || max_y - min_y > 4096.0f)
+		return FALSE;
+	source->x0 = min_x - GEARBOX_RELIGHT_NEAR;
+	source->y0 = min_y - GEARBOX_RELIGHT_NEAR;
+	source->cells_x = (long)((max_x - min_x + 2.0f * GEARBOX_RELIGHT_NEAR) / GEARBOX_RELIGHT_CELL) + 1;
+	source->cells_y = (long)((max_y - min_y + 2.0f * GEARBOX_RELIGHT_NEAR) / GEARBOX_RELIGHT_CELL) + 1;
+	cells = source->cells_x * source->cells_y;
+	if (cells > MAXIMUM_GEARBOX_RELIGHT_CELLS)
+		return FALSE;
+	source->cell_starts = malloc((cells + 1) * sizeof(long));
+	fill = malloc(cells * sizeof(long));
+	if (!source->cell_starts || !fill)
+	{
+		if (fill)
+			free(fill);
+		return FALSE;
+	}
+	memset(source->cell_starts, 0, (cells + 1) * sizeof(long));
+	memset(fill, 0, cells * sizeof(long));
+	for (index = 0; index < source->triangle_count; index++)
+	{
+		long x0, x1, y0, y1, x, y;
+
+		gearbox_relight_triangle_cells(source, &source->triangles[index], &x0, &x1, &y0, &y1);
+		for (y = y0; y <= y1; y++)
+		{
+			for (x = x0; x <= x1; x++)
+				source->cell_starts[y * source->cells_x + x + 1]++;
+		}
+	}
+	for (index = 0; index < cells; index++)
+		source->cell_starts[index + 1] += source->cell_starts[index];
+	total = source->cell_starts[cells];
+	source->cell_items = total > 0 && total < 0x1000000 ? malloc(total * sizeof(long)) : NULL;
+	if (!source->cell_items)
+	{
+		free(fill);
+		return FALSE;
+	}
+	for (index = 0; index < source->triangle_count; index++)
+	{
+		long x0, x1, y0, y1, x, y;
+
+		gearbox_relight_triangle_cells(source, &source->triangles[index], &x0, &x1, &y0, &y1);
+		for (y = y0; y <= y1; y++)
+		{
+			for (x = x0; x <= x1; x++)
+			{
+				long cell = y * source->cells_x + x;
+
+				source->cell_items[source->cell_starts[cell] + fill[cell]++] = index;
+			}
+		}
+	}
+	free(fill);
+
+	return TRUE;
+}
+
+/* the Xbox's lightmap pages (its lightmap bitmap's `group`), unswizzled:
+FALSE if one cannot be read or is not a lightmap this reads */
+static boolean gearbox_relight_pages_read(
+	struct gearbox_relight_source *source,
+	long tag_index)
+{
+	struct bitmap_group *group = tag_index != NONE ? bitmap_group_get(tag_index) : NULL;
+	long page;
+
+	if (!group || group->bitmaps.count <= 0 || group->bitmaps.count > MAXIMUM_GEARBOX_RELIGHT_PAGES)
+		return FALSE;
+	for (page = 0; page < group->bitmaps.count; page++)
+	{
+		struct bitmap_data const *bitmap = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, page, struct bitmap_data);
+		long texels = (long)bitmap->width * (long)bitmap->height;
+		word *raw;
+		long *order;
+		long index;
+
+		source->page_count = (short)(page + 1);
+		if (bitmap->type != GEARBOX_BITMAP_TYPE_2D || bitmap->format != GEARBOX_LIGHTMAP_FORMAT_R5G6B5 ||
+			bitmap->width <= 0 || bitmap->height <= 0 || texels > MAXIMUM_GEARBOX_RELIGHT_TEXELS ||
+			bitmap->pixels_size < texels * (long)sizeof(word) ||
+			(bitmap->width & (bitmap->width - 1)) || (bitmap->height & (bitmap->height - 1)))
+		{
+			return FALSE;
+		}
+		source->widths[page] = bitmap->width;
+		source->heights[page] = bitmap->height;
+		source->pages[page] = malloc(texels * sizeof(word));
+		raw = gearbox_relight_allocate(texels * (long)sizeof(word));
+		order = TEST_FLAG(bitmap->flags, GEARBOX_BITMAP_SWIZZLED_BIT) ? malloc(2 * texels * sizeof(long)) : NULL;
+		if (!source->pages[page] || !raw || (TEST_FLAG(bitmap->flags, GEARBOX_BITMAP_SWIZZLED_BIT) && !order) ||
+			!gearbox_relight_read(tag_index, bitmap->pixels_offset, texels * (long)sizeof(word), raw))
+		{
+			if (raw)
+				free(raw);
+			if (order)
+				free(order);
+			return FALSE;
+		}
+		if (order)
+		{
+			/* (each place's texel: a picture of the places, swizzled) */
+			for (index = 0; index < texels; index++)
+				order[texels + index] = index;
+			rasterizer_xbox_bitmap_swizzle2d_long(order, order + texels, bitmap->width, bitmap->height);
+			for (index = 0; index < texels; index++)
+				source->pages[page][order[index] < texels && order[index] >= 0 ? order[index] : index] = raw[index];
+			free(order);
+		}
+		else
+		{
+			memcpy(source->pages[page], raw, texels * sizeof(word));
+		}
+		free(raw);
+	}
+
+	return TRUE;
+}
+
+/* the Xbox's lit triangles of its structure bsp read to `data`: FALSE if
+it is not all there */
+static boolean gearbox_relight_triangles_take(
+	struct gearbox_relight_source *source,
+	byte *data,
+	unsigned long base,
+	unsigned long bytes,
+	struct structure_bsp const *structure_bsp)
+{
+	long vertex_size = rasterizer_geometry_get_vertex_size(_rasterizer_vertex_type_environment_compressed);
+	long lightmap_vertex_size = rasterizer_geometry_get_vertex_size(_rasterizer_vertex_type_environment_lightmap_compressed);
+	struct structure_lightmap const *lightmaps = gearbox_relight_xbox_at(data, base, bytes,
+		(unsigned long)structure_bsp->lightmaps.address, structure_bsp->lightmaps.count, sizeof(*lightmaps));
+	word const *surfaces = gearbox_relight_xbox_at(data, base, bytes, (unsigned long)structure_bsp->surfaces.address,
+		structure_bsp->surfaces.count, 3 * sizeof(word));
+	long lightmap_index;
+
+	if (!lightmaps || !surfaces || structure_bsp->surfaces.count <= 0 ||
+		structure_bsp->surfaces.count > MAXIMUM_GEARBOX_RELIGHT_TRIANGLES)
+	{
+		return FALSE;
+	}
+	source->triangles = malloc(structure_bsp->surfaces.count * sizeof(struct gearbox_relight_triangle));
+	if (!source->triangles)
+		return FALSE;
+	for (lightmap_index = 0; lightmap_index < structure_bsp->lightmaps.count; lightmap_index++)
+	{
+		struct structure_lightmap const *lightmap = &lightmaps[lightmap_index];
+		struct structure_material const *materials = gearbox_relight_xbox_at(data, base, bytes,
+			(unsigned long)lightmap->materials.address, lightmap->materials.count, sizeof(*materials));
+		long material_index;
+
+		if (lightmap->bitmap_index < 0 || lightmap->bitmap_index >= source->page_count || !materials)
+			continue;
+		for (material_index = 0; material_index < lightmap->materials.count; material_index++)
+		{
+			struct structure_material const *material = &materials[material_index];
+			long vertex_count = material->vertices.count;
+			byte *vertices = vertex_count > 0 && vertex_count <= 0x10000 &&
+				material->lightmap_vertices.count == vertex_count &&
+				material->compressed_vertex_data.size >= vertex_count * (vertex_size + lightmap_vertex_size) ?
+				gearbox_relight_xbox_at(data, base, bytes, (unsigned long)material->compressed_vertex_data.address,
+					vertex_count * (vertex_size + lightmap_vertex_size), 1) : NULL;
+			struct gearbox_lightmap_vertex *lit;
+			long surface_index;
+
+			if (!vertices || material->first_surface_index < 0 || material->surface_count < 0 ||
+				material->first_surface_index > structure_bsp->surfaces.count - material->surface_count)
+			{
+				continue;
+			}
+			lit = malloc(vertex_count * sizeof(*lit));
+			if (!lit)
+				return FALSE;
+			rasterizer_geometry_uncompress_vertices(_rasterizer_vertex_type_environment_lightmap_compressed, vertex_count, lit,
+				vertex_count * (long)sizeof(*lit), vertices + vertex_count * vertex_size, vertex_count * lightmap_vertex_size);
+			for (surface_index = material->first_surface_index;
+				surface_index < material->first_surface_index + material->surface_count &&
+					source->triangle_count < structure_bsp->surfaces.count;
+				surface_index++)
+			{
+				word const *corner_indices = surfaces + 3 * surface_index;
+				struct gearbox_relight_triangle *triangle = &source->triangles[source->triangle_count];
+				real_vector3d ab, ac;
+				short corner;
+
+				if (corner_indices[0] >= vertex_count || corner_indices[1] >= vertex_count || corner_indices[2] >= vertex_count)
+					continue;
+				for (corner = 0; corner < 3; corner++)
+				{
+					memcpy(&triangle->corners[corner], vertices + corner_indices[corner] * vertex_size, sizeof(real_point3d));
+					triangle->texcoords[corner] = lit[corner_indices[corner]].texcoord;
+					triangle->incident[corner] = lit[corner_indices[corner]].incident_radiosity;
+				}
+				vector_from_points3d(&triangle->corners[0], &triangle->corners[1], &ab);
+				vector_from_points3d(&triangle->corners[0], &triangle->corners[2], &ac);
+				cross_product3d(&ab, &ac, &triangle->normal);
+				if (magnitude_squared3d(&triangle->normal) < 1.0e-12f)
+					continue;
+				normalize3d(&triangle->normal);
+				triangle->shader = material->shader.index;
+				triangle->page = lightmap->bitmap_index;
+				source->triangle_count++;
+			}
+			free(lit);
+		}
+	}
+
+	return source->triangle_count > 0;
+}
+
+/* the Xbox's triangle that has the place `point` of a surface facing
+`normal` (of the shader `shader` first), no farther than `reach`, and the
+weights of its corners that make its point nearest; NULL for none */
+static struct gearbox_relight_triangle const *gearbox_relight_find(
+	struct gearbox_relight_source const *source,
+	real_point3d const *point,
+	real_vector3d const *normal,
+	long shader,
+	real reach,
+	real *weights)
+{
+	struct gearbox_relight_triangle const *best = NULL;
+	real best_score = reach * reach + 1.0f;
+	long x0, x1, y0, y1, x, y;
+
+	gearbox_relight_cell_range(source, point->x - reach, point->x + reach, point->y - reach, point->y + reach,
+		&x0, &x1, &y0, &y1);
+	for (y = y0; y <= y1; y++)
+	{
+		for (x = x0; x <= x1; x++)
+		{
+			long cell = y * source->cells_x + x;
+			long item;
+
+			for (item = source->cell_starts[cell]; item < source->cell_starts[cell + 1]; item++)
+			{
+				struct gearbox_relight_triangle const *triangle = &source->triangles[source->cell_items[item]];
+				real candidate[3];
+				real distance, score;
+
+				if (dot_product3d(normal, &triangle->normal) < GEARBOX_RELIGHT_FACING)
+					continue;
+				distance = gearbox_triangle_nearest(point, triangle->corners, candidate);
+				if (distance > reach * reach)
+					continue;
+				score = distance + (triangle->shader != shader ? 0.0004f : 0.0f);
+				if (score < best_score)
+				{
+					best = triangle;
+					best_score = score;
+					weights[0] = candidate[0];
+					weights[1] = candidate[1];
+					weights[2] = candidate[2];
+				}
+			}
+		}
+	}
+
+	return best;
+}
+
+/* the Xbox's lightmap at a place of one of its triangles (its corners'
+`weights`), filtered as the texture is drawn, as red, green and blue */
+static void gearbox_relight_sample(
+	struct gearbox_relight_source const *source,
+	struct gearbox_relight_triangle const *triangle,
+	real const *weights,
+	real *color)
+{
+	short width = source->widths[triangle->page], height = source->heights[triangle->page];
+	word const *pixels = source->pages[triangle->page];
+	real u = 0.0f, v = 0.0f, x, y, fx, fy;
+	long x0, y0;
+	short corner, dx, dy;
+
+	for (corner = 0; corner < 3; corner++)
+	{
+		u += triangle->texcoords[corner].x * weights[corner];
+		v += triangle->texcoords[corner].y * weights[corner];
+	}
+	x = u * (real)width - 0.5f;
+	y = v * (real)height - 0.5f;
+	x0 = (long)x;
+	if ((real)x0 > x)
+		x0--;
+	y0 = (long)y;
+	if ((real)y0 > y)
+		y0--;
+	fx = x - (real)x0;
+	fy = y - (real)y0;
+	color[0] = color[1] = color[2] = 0.0f;
+	for (dy = 0; dy < 2; dy++)
+	{
+		for (dx = 0; dx < 2; dx++)
+		{
+			long tx = PIN(x0 + dx, 0, width - 1), ty = PIN(y0 + dy, 0, height - 1);
+			word texel = pixels[ty * width + tx];
+			real weight = (dx ? fx : 1.0f - fx) * (dy ? fy : 1.0f - fy);
+
+			color[0] += weight * (real)((texel >> 11) & 31) / 31.0f;
+			color[1] += weight * (real)((texel >> 5) & 63) / 63.0f;
+			color[2] += weight * (real)(texel & 31) / 31.0f;
+		}
+	}
+}
+
+static word gearbox_relight_texel(
+	real const *color)
+{
+	long red = (long)(PIN(color[0], 0.0f, 1.0f) * 31.0f + 0.5f);
+	long green = (long)(PIN(color[1], 0.0f, 1.0f) * 63.0f + 0.5f);
+	long blue = (long)(PIN(color[2], 0.0f, 1.0f) * 31.0f + 0.5f);
+
+	return (word)((red << 11) | (green << 5) | blue);
+}
+
+/* the Xbox's triangle for a place of Halo PC's level: the same surface,
+else the nearest facing the same way (`moved` says which), or NULL */
+static struct gearbox_relight_triangle const *gearbox_relight_match(
+	struct gearbox_relight_source const *source,
+	real_point3d const *point,
+	real_vector3d const *normal,
+	long shader,
+	real *weights,
+	boolean *moved)
+{
+	struct gearbox_relight_triangle const *triangle =
+		gearbox_relight_find(source, point, normal, shader, GEARBOX_RELIGHT_SAME, weights);
+
+	*moved = FALSE;
+	if (!triangle)
+	{
+		triangle = gearbox_relight_find(source, point, normal, shader, GEARBOX_RELIGHT_NEAR, weights);
+		*moved = triangle != NULL;
+	}
+
+	return triangle;
+}
+
+/* Halo PC's lightmaps and light directions made the Xbox's (`source`):
+its pages into gearbox_relit, its lightmap vertices in place */
+static void gearbox_relight_apply(
+	struct gearbox_relight_source const *source,
+	struct structure_bsp *pc)
+{
+	struct bitmap_group *group = pc->lightmap_group.index != NONE ? bitmap_group_get(pc->lightmap_group.index) : NULL;
+	struct structure_lightmap *lightmaps = gearbox_relight_pc_at(pc->lightmaps.address, pc->lightmaps.count,
+		sizeof(*lightmaps));
+	word const *surfaces = gearbox_relight_pc_at(pc->surfaces.address, pc->surfaces.count, 3 * sizeof(word));
+	real *coverage[MAXIMUM_GEARBOX_RELIGHT_PAGES];
+	/* (each texel's: 0 by no triangle, 1 Gearbox's kept, 2 the same surface's,
+	3 the nearest's) */
+	byte *status[MAXIMUM_GEARBOX_RELIGHT_PAGES];
+	long total_bytes = 0, page, lightmap_index;
+	long texels_same = 0, texels_moved = 0, texels_kept = 0, texels_filled = 0;
+	long vertices_same = 0, vertices_moved = 0, vertices_kept = 0;
+	byte *cursor;
+
+	memset(coverage, 0, sizeof(coverage));
+	memset(status, 0, sizeof(status));
+	if (!group || !lightmaps || !surfaces || group->bitmaps.count <= 0 || group->bitmaps.count > MAXIMUM_GEARBOX_RELIGHT_PAGES)
+	{
+		error(_error_silent, "gearbox items: Gearbox's lighting is kept: Halo PC's lightmaps are not ones this reads");
+		return;
+	}
+	for (page = 0; page < group->bitmaps.count; page++)
+	{
+		struct bitmap_data const *bitmap = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, page, struct bitmap_data);
+		long texels = (long)bitmap->width * (long)bitmap->height;
+
+		if (bitmap->type != GEARBOX_BITMAP_TYPE_2D || bitmap->format != GEARBOX_LIGHTMAP_FORMAT_R5G6B5 ||
+			TEST_FLAG(bitmap->flags, GEARBOX_BITMAP_SWIZZLED_BIT) || bitmap->width <= 0 || bitmap->height <= 0 ||
+			texels > MAXIMUM_GEARBOX_RELIGHT_TEXELS || bitmap->pixels_size < texels * (long)sizeof(word))
+		{
+			error(_error_silent, "gearbox items: Gearbox's lighting is kept: Halo PC's lightmap %ld is not one this reads",
+				page);
+			return;
+		}
+		total_bytes += texels * (long)sizeof(word);
+	}
+	gearbox_relit.block = gearbox_relight_allocate(total_bytes);
+	if (!gearbox_relit.block)
+		return;
+	cursor = gearbox_relit.block;
+	for (page = 0; page < group->bitmaps.count; page++)
+	{
+		struct bitmap_data const *bitmap = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, page, struct bitmap_data);
+		long texels = (long)bitmap->width * (long)bitmap->height;
+		long index;
+
+		gearbox_relit.pages[page] = (word *)cursor;
+		gearbox_relit.offsets[page] = bitmap->pixels_offset;
+		gearbox_relit.bytes[page] = texels * (long)sizeof(word);
+		cursor += texels * sizeof(word);
+		/* (Gearbox's, where nothing of the Xbox's is found) */
+		gearbox_items_read(pc->lightmap_group.index, bitmap->pixels_offset, texels * (long)sizeof(word),
+			gearbox_relit.pages[page]);
+		coverage[page] = malloc(texels * sizeof(real));
+		status[page] = malloc(texels);
+		if (!coverage[page] || !status[page])
+			break;
+		memset(status[page], 0, texels);
+		for (index = 0; index < texels; index++)
+			coverage[page][index] = -1.0f;
+	}
+	gearbox_relit.page_count = (short)page;
+
+	for (lightmap_index = 0; page == group->bitmaps.count && lightmap_index < pc->lightmaps.count; lightmap_index++)
+	{
+		struct structure_lightmap const *lightmap = &lightmaps[lightmap_index];
+		struct structure_material *materials = gearbox_relight_pc_at(lightmap->materials.address, lightmap->materials.count,
+			sizeof(*materials));
+		short page_index = lightmap->bitmap_index;
+		long material_index;
+
+		if (page_index < 0 || page_index >= gearbox_relit.page_count || !materials)
+			continue;
+		for (material_index = 0; material_index < lightmap->materials.count; material_index++)
+		{
+			struct structure_material *material = &materials[material_index];
+			long vertex_count = material->vertices.count;
+			struct gearbox_environment_vertex *vertices = vertex_count > 0 && vertex_count <= 0x10000 &&
+				material->lightmap_vertices.count == vertex_count &&
+				material->uncompressed_vertex_data.size >= vertex_count *
+					(long)(sizeof(struct gearbox_environment_vertex) + sizeof(struct gearbox_lightmap_vertex)) ?
+				gearbox_relight_pc_at(material->uncompressed_vertex_data.address, vertex_count,
+					sizeof(struct gearbox_environment_vertex) + sizeof(struct gearbox_lightmap_vertex)) : NULL;
+			struct gearbox_lightmap_vertex *lit = vertices ? (struct gearbox_lightmap_vertex *)(vertices + vertex_count) : NULL;
+			short width = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, page_index, struct bitmap_data)->width;
+			short height = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, page_index, struct bitmap_data)->height;
+			real_vector3d *faces;
+			long surface_index, vertex_index;
+
+			if (!vertices || material->first_surface_index < 0 || material->surface_count < 0 ||
+				material->first_surface_index > pc->surfaces.count - material->surface_count)
+			{
+				continue;
+			}
+			/* its texels */
+			for (surface_index = material->first_surface_index;
+				surface_index < material->first_surface_index + material->surface_count;
+				surface_index++)
+			{
+				word const *corner_indices = surfaces + 3 * surface_index;
+				real_point3d texel_corners[3];
+				real_vector3d ab, ac, normal;
+				real min_x = 1.0e9f, max_x = -1.0e9f, min_y = 1.0e9f, max_y = -1.0e9f;
+				long x, y, x0, x1, y0, y1;
+				short corner;
+
+				if (corner_indices[0] >= vertex_count || corner_indices[1] >= vertex_count || corner_indices[2] >= vertex_count)
+					continue;
+				vector_from_points3d(&vertices[corner_indices[0]].position, &vertices[corner_indices[1]].position, &ab);
+				vector_from_points3d(&vertices[corner_indices[0]].position, &vertices[corner_indices[2]].position, &ac);
+				cross_product3d(&ab, &ac, &normal);
+				if (magnitude_squared3d(&normal) < 1.0e-12f)
+					continue;
+				normalize3d(&normal);
+				for (corner = 0; corner < 3; corner++)
+				{
+					texel_corners[corner].x = lit[corner_indices[corner]].texcoord.x * (real)width;
+					texel_corners[corner].y = lit[corner_indices[corner]].texcoord.y * (real)height;
+					texel_corners[corner].z = 0.0f;
+					min_x = MIN(min_x, texel_corners[corner].x);
+					max_x = MAX(max_x, texel_corners[corner].x);
+					min_y = MIN(min_y, texel_corners[corner].y);
+					max_y = MAX(max_y, texel_corners[corner].y);
+				}
+				if (!(max_x - min_x < 8192.0f && max_y - min_y < 8192.0f))
+					continue;
+				x0 = PIN((long)(min_x - GEARBOX_RELIGHT_EDGE - 1.0f), 0, width - 1);
+				x1 = PIN((long)(max_x + GEARBOX_RELIGHT_EDGE + 1.0f), 0, width - 1);
+				y0 = PIN((long)(min_y - GEARBOX_RELIGHT_EDGE - 1.0f), 0, height - 1);
+				y1 = PIN((long)(max_y + GEARBOX_RELIGHT_EDGE + 1.0f), 0, height - 1);
+				for (y = y0; y <= y1; y++)
+				{
+					for (x = x0; x <= x1; x++)
+					{
+						long texel = y * width + x;
+						real_point3d center, place;
+						real weights[3], xbox_weights[3], color[3];
+						real distance;
+						struct gearbox_relight_triangle const *triangle;
+						boolean moved;
+
+						center.x = (real)x + 0.5f;
+						center.y = (real)y + 0.5f;
+						center.z = 0.0f;
+						distance = gearbox_triangle_nearest(&center, texel_corners, weights);
+						if (distance > GEARBOX_RELIGHT_EDGE * GEARBOX_RELIGHT_EDGE ||
+							(coverage[page_index][texel] >= 0.0f && coverage[page_index][texel] <= distance))
+						{
+							continue;
+						}
+						place.x = place.y = place.z = 0.0f;
+						for (corner = 0; corner < 3; corner++)
+						{
+							place.x += vertices[corner_indices[corner]].position.x * weights[corner];
+							place.y += vertices[corner_indices[corner]].position.y * weights[corner];
+							place.z += vertices[corner_indices[corner]].position.z * weights[corner];
+						}
+						coverage[page_index][texel] = distance;
+						triangle = gearbox_relight_match(source, &place, &normal, material->shader.index, xbox_weights, &moved);
+						if (!triangle)
+						{
+							status[page_index][texel] = 1;
+							continue;
+						}
+						gearbox_relight_sample(source, triangle, xbox_weights, color);
+						gearbox_relit.pages[page_index][texel] = gearbox_relight_texel(color);
+						status[page_index][texel] = moved ? 3 : 2;
+					}
+				}
+			}
+			/* its light directions, each vertex's facing as its triangles do (by
+			their corners' order, as the Xbox's are found by; its normal for
+			shading may point the other way) */
+			faces = malloc(vertex_count * sizeof(real_vector3d));
+			if (!faces)
+				continue;
+			memset(faces, 0, vertex_count * sizeof(real_vector3d));
+			for (surface_index = material->first_surface_index;
+				surface_index < material->first_surface_index + material->surface_count;
+				surface_index++)
+			{
+				word const *corner_indices = surfaces + 3 * surface_index;
+				real_vector3d ab, ac, normal;
+				short corner;
+
+				if (corner_indices[0] >= vertex_count || corner_indices[1] >= vertex_count || corner_indices[2] >= vertex_count)
+					continue;
+				vector_from_points3d(&vertices[corner_indices[0]].position, &vertices[corner_indices[1]].position, &ab);
+				vector_from_points3d(&vertices[corner_indices[0]].position, &vertices[corner_indices[2]].position, &ac);
+				cross_product3d(&ab, &ac, &normal);
+				if (magnitude_squared3d(&normal) < 1.0e-12f)
+					continue;
+				normalize3d(&normal);
+				for (corner = 0; corner < 3; corner++)
+				{
+					faces[corner_indices[corner]].i += normal.i;
+					faces[corner_indices[corner]].j += normal.j;
+					faces[corner_indices[corner]].k += normal.k;
+				}
+			}
+			for (vertex_index = 0; vertex_index < vertex_count; vertex_index++)
+			{
+				struct gearbox_relight_triangle const *triangle;
+				real weights[3];
+				real_vector3d incident;
+				boolean moved;
+				short corner;
+
+				if (magnitude_squared3d(&faces[vertex_index]) < 1.0e-12f)
+				{
+					vertices_kept++;
+					continue;
+				}
+				normalize3d(&faces[vertex_index]);
+				triangle = gearbox_relight_match(source, &vertices[vertex_index].position, &faces[vertex_index],
+					material->shader.index, weights, &moved);
+				if (!triangle)
+				{
+					vertices_kept++;
+					continue;
+				}
+				incident.i = incident.j = incident.k = 0.0f;
+				for (corner = 0; corner < 3; corner++)
+				{
+					incident.i += triangle->incident[corner].i * weights[corner];
+					incident.j += triangle->incident[corner].j * weights[corner];
+					incident.k += triangle->incident[corner].k * weights[corner];
+				}
+				if (magnitude_squared3d(&incident) < 1.0e-12f)
+				{
+					vertices_kept++;
+					continue;
+				}
+				/* (as long as the Xbox's: shorter where the light comes from all
+				around, which the bump maps are shaded less by; between two of
+				its vertices no longer than they are) */
+				if (magnitude_squared3d(&incident) > 1.0f)
+					normalize3d(&incident);
+				lit[vertex_index].incident_radiosity = incident;
+				if (moved)
+					vertices_moved++;
+				else
+					vertices_same++;
+			}
+			free(faces);
+		}
+	}
+	/* the texels around the triangles' (only filtering reads them) from
+	their neighbours */
+	for (page = 0; page < gearbox_relit.page_count && coverage[page] && status[page]; page++)
+	{
+		struct bitmap_data const *bitmap = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, page, struct bitmap_data);
+		short width = bitmap->width, height = bitmap->height;
+		short pass;
+
+		for (pass = 0; pass < GEARBOX_RELIGHT_DILATION; pass++)
+		{
+			long x, y;
+
+			for (y = 0; y < height; y++)
+			{
+				for (x = 0; x < width; x++)
+				{
+					real color[3];
+					long count = 0, dx, dy;
+
+					if (coverage[page][y * width + x] >= 0.0f)
+						continue;
+					color[0] = color[1] = color[2] = 0.0f;
+					for (dy = -1; dy <= 1; dy++)
+					{
+						for (dx = -1; dx <= 1; dx++)
+						{
+							long nx = x + dx, ny = y + dy;
+							word texel;
+
+							if (nx < 0 || ny < 0 || nx >= width || ny >= height ||
+								coverage[page][ny * width + nx] < 0.0f || coverage[page][ny * width + nx] > 1000.0f + pass)
+							{
+								continue;
+							}
+							texel = gearbox_relit.pages[page][ny * width + nx];
+							color[0] += (real)((texel >> 11) & 31) / 31.0f;
+							color[1] += (real)((texel >> 5) & 63) / 63.0f;
+							color[2] += (real)(texel & 31) / 31.0f;
+							count++;
+						}
+					}
+					if (!count)
+						continue;
+					color[0] /= (real)count;
+					color[1] /= (real)count;
+					color[2] /= (real)count;
+					gearbox_relit.pages[page][y * width + x] = gearbox_relight_texel(color);
+					/* (filled in this pass: a source for the next) */
+					coverage[page][y * width + x] = 1001.0f + pass;
+					texels_filled++;
+				}
+			}
+		}
+	}
+	for (page = 0; page < MAXIMUM_GEARBOX_RELIGHT_PAGES; page++)
+	{
+		struct bitmap_data const *bitmap = page < gearbox_relit.page_count ?
+			TAG_BLOCK_GET_ELEMENT(&group->bitmaps, page, struct bitmap_data) : NULL;
+		long index;
+
+		for (index = 0; bitmap && status[page] && index < (long)bitmap->width * (long)bitmap->height; index++)
+		{
+			texels_kept += status[page][index] == 1;
+			texels_same += status[page][index] == 2;
+			texels_moved += status[page][index] == 3;
+		}
+		if (coverage[page])
+			free(coverage[page]);
+		if (status[page])
+			free(status[page]);
+	}
+	gearbox_relit.handle = pc->lightmap_group.index;
+	error(_error_silent,
+		"gearbox items: the Xbox's lighting taken onto Halo PC's structure bsp: %ld texels from the same surface, %ld from the nearest (moved), %ld kept Gearbox's, %ld filled around; light directions %ld same, %ld nearest, %ld kept",
+		texels_same, texels_moved, texels_kept, texels_filled, vertices_same, vertices_moved, vertices_kept);
+}
+
+void gearbox_items_structure_bsp_relight(
+	struct scenario_structure_bsp_reference const *reference)
+{
+	struct gearbox_relight_source source;
+	struct gearbox_structure_bsp_header const *header;
+	struct structure_bsp const *xbox_bsp;
+	unsigned long base, bytes;
+	byte *data;
+
+	if (!gearbox_items_globals.loaded || !gearbox_map_bsp.loaded || gearbox_map_bsp.relit || !reference ||
+		!config_boolean("display.xbox_lightmaps"))
+	{
+		return;
+	}
+	gearbox_map_bsp.relit = TRUE;
+	memset(&source, 0, sizeof(source));
+	base = (unsigned long)reference->base_address;
+	bytes = (unsigned long)reference->file_size;
+	data = reference->file_size > (long)sizeof(*header) && bytes <= GEARBOX_MAXIMUM_STRUCTURE_BSP_BYTES ?
+		gearbox_relight_allocate(reference->file_size) : NULL;
+	if (!data || !gearbox_relight_read(NONE, reference->file_offset, reference->file_size, data))
+	{
+		if (data)
+			free(data);
+		error(_error_silent, "gearbox items: Gearbox's lighting is kept: the Xbox map's structure bsp cannot be read");
+		return;
+	}
+	header = (struct gearbox_structure_bsp_header const *)data;
+	xbox_bsp = header->signature == GEARBOX_STRUCTURE_BSP_SIGNATURE ?
+		gearbox_relight_xbox_at(data, base, bytes, header->base_address, 1, sizeof(*xbox_bsp)) : NULL;
+	if (!xbox_bsp || !gearbox_relight_pages_read(&source, xbox_bsp->lightmap_group.index) ||
+		!gearbox_relight_triangles_take(&source, data, base, bytes, xbox_bsp) || !gearbox_relight_grid(&source))
+	{
+		error(_error_silent, "gearbox items: Gearbox's lighting is kept: the Xbox's lightmaps are not ones this reads");
+	}
+	else
+	{
+		gearbox_relight_apply(&source, (struct structure_bsp *)gearbox_map_bsp.header->base_address);
+	}
+	gearbox_relight_source_free(&source);
+	free(data);
 }
 
 void *gearbox_items_structure_bsp(
@@ -4890,6 +5843,30 @@ boolean gearbox_items_read(
 		gearbox_items_globals.instances[index].tag_index != tag_index)
 	{
 		return FALSE;
+	}
+	/* (Halo PC's lightmaps lit as the Xbox's, gearbox_relight_apply: in place
+	of what the file has, then made ready as what it has would be, swizzled
+	in place for the texture cache) */
+	if (tag_index == gearbox_relit.handle)
+	{
+		short page;
+
+		for (page = 0; page < gearbox_relit.page_count; page++)
+		{
+			if (gearbox_relit.offsets[page] == offset && size >= gearbox_relit.bytes[page])
+			{
+				unsigned long donor_bytes;
+				byte *donor_tags = custom_edition_cache_donor_tags(&donor_bytes);
+
+				memcpy(buffer, gearbox_relit.pages[page], gearbox_relit.bytes[page]);
+				if (donor_tags)
+				{
+					custom_edition_bitmap_pixels_arrived(donor_tags, donor_bytes, gearbox_items_globals.donor_handles[index],
+						offset, buffer);
+				}
+				return TRUE;
+			}
+		}
 	}
 	custom_edition_cache_read(gearbox_items_globals.donor_handles[index], offset, size, buffer);
 

@@ -1629,13 +1629,21 @@ boolean scenario_structure_bsp_load(
 	{
 		extern void *gearbox_items_structure_bsp(unsigned long *size);
 		extern boolean gearbox_items_structure_bsp_release(void);
+		extern void gearbox_items_structure_bsp_relight(struct scenario_structure_bsp_reference const *reference);
 		unsigned long gearbox_size;
 		struct cache_file_structure_bsp_header *gearbox_header = gearbox_items_structure_bsp(&gearbox_size);
 
 		if (gearbox_header)
 		{
-			if (!cache_file_structure_bsp_tag_valid(reference) ||
-				!custom_edition_structure_bsp_load(gearbox_header->base_address))
+			if (!cache_file_structure_bsp_tag_valid(reference))
+			{
+				gearbox_items_structure_bsp_release();
+				return FALSE;
+			}
+			/* port: (lit as the map's own, read from where it is, with
+			display.xbox_lightmaps) */
+			gearbox_items_structure_bsp_relight(reference);
+			if (!custom_edition_structure_bsp_load(gearbox_header->base_address))
 			{
 				gearbox_items_structure_bsp_release();
 				return FALSE;

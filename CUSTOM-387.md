@@ -131,7 +131,12 @@ after a load), as their reviews asked.
   added where the Xbox map has none, its lightmaps always), and loaded in
   place of the Xbox map's: Battle Creek's side windows are smaller and
   cannot be jumped through, and a small cliff on Blood Gulch that could not
-  be walked up can be. Sidewinder keeps its own: Halo PC's (thick pillars in
+  be walked up can be. They are lit as the Xbox's (`display.xbox_lightmaps`,
+  on): Gearbox's level is the Xbox's mesh with a few corners moved, so as it
+  loads each texel of its lightmaps is made the Xbox's lightmap at the same
+  place of the Xbox's level (read for it), and each vertex's light
+  direction, which shades the bump maps, the Xbox's; where Gearbox moved a
+  surface, the nearest Xbox surface facing the same way lights it. Sidewinder keeps its own: Halo PC's (thick pillars in
   the middle tunnel, rooms for the teleporters) has not the shadows of its
   trees and cliffs. Its arrows on the floor to the teleporters are drawn on
   the Xbox's as decals: copies of Sidewinder's stripe decal with Halo PC's

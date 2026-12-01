@@ -80,6 +80,13 @@ void *gearbox_items_structure_bsp(
 boolean gearbox_items_structure_bsp_release(
 	void);
 
+/* Before Halo PC's structure bsp is loaded in the Xbox map's place (its
+vertices not yet compressed), with display.xbox_lightmaps: lit as the Xbox
+map's, whose own (`reference`) is read for it; once a map load */
+struct scenario_structure_bsp_reference;
+void gearbox_items_structure_bsp_relight(
+	struct scenario_structure_bsp_reference const *reference);
+
 /* With Gearbox's changes to the Xbox map loaded, its structure bsp just
 loaded (its own, or Halo PC's) given the map's flying ceiling, and its own
 given the arrows Halo PC's has (Sidewinder's, to its teleporters), as decals
