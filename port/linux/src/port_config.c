@@ -350,6 +350,13 @@ static const struct config_setting config_settings[] =
 		"Sidewinder a Banshee flies no higher than its view stays below the walls\n"
 		"(on Sidewinder, as high as a base's upper floor). Every machine of a\n"
 		"network game needs the same; false: the Xbox's maps as they are." },
+	{ "display.xbox_map_shaders", _config_boolean, "true", "HALO_XBOX_MAP_SHADERS", _environment_value, _platform_all,
+		"On Halo PC's own six maps (Danger Canyon, Death Island, Gephyrophobia,\n"
+		"Ice Fields, Infinity, Timberland), draw every shader that the game's own\n"
+		"maps have one of the same name of with the Xbox's, its bitmaps with it,\n"
+		"read from them as the map loads (its first load takes a few seconds\n"
+		"more). Gearbox's own shaders (the maps' own, Halo PC's items) stay. False:\n"
+		"Gearbox's. Only how they look changes." },
 	{ "display.xbox_lightmaps", _config_boolean, "true", "HALO_XBOX_LIGHTMAPS", _environment_value, _platform_all,
 		"With game.gearbox_map_changes, light Blood Gulch and Battle Creek, which\n"
 		"take Gearbox's level geometry, as the Xbox lights them: the Xbox's\n"

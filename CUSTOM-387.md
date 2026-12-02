@@ -238,6 +238,15 @@ after a load), as their reviews asked.
   is as Gearbox made it (one 16-bit bitmap, its color channels empty,
   checked as it loads) (`port/linux/game/custom_edition_bitmaps.c`). This
   picks a tag by name too.
+- Halo PC's own six maps draw with the Xbox's shaders (`display.xbox_map_shaders`,
+  on): every shader of theirs that the game's own maps have one of the same
+  name of (140 to 180 of each map's 185 to 205: characters, weapons,
+  vehicles, effects, skies and the campaign's level shaders Gearbox reused)
+  is copied from them as the map loads, with its bitmaps and lens flares,
+  and stands in for Gearbox's conversion (`xbox_shaders.c`). The maps listed
+  for each were worked out from the retail maps (the fewest bytes to
+  inflate); the first load of a map takes a few seconds more. Gearbox's own
+  shaders (its levels', Halo PC's items') stay.
 - Every round a weapon fires is drawn with its trail (`display.all_tracers`,
   on): every bolt of a Covenant dropship's gun, a plasma turret or a plasma
   rifle, every bullet of a rifle with a trail. The Xbox draws only the

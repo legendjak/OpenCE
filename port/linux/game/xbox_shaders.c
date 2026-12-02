@@ -38,6 +38,10 @@ cannot be read leaves Halo PC's shader (logged once).
 Its reading of the game's maps also gives others an Xbox map's bitmaps
 (xbox_map_bitmaps_read): the menus' pictures of ui.map's, which a game map
 has not got (menu_tags.c).
+
+And on Halo PC's own six maps, every shader of theirs that the game's maps
+have one of the same name of is drawn with the Xbox's (display.
+xbox_map_shaders: "every shader of the game's own maps", below).
 */
 
 /* ---------- headers */
@@ -49,9 +53,12 @@ has not got (menu_tags.c).
 #include "tag_files/tag_groups.h"
 #include "objects/objects.h"
 #include "custom_edition_cache.h"
+#include "custom_edition_maps.h"
+#include "tag_schema.h"
 #include "xbox_shaders.h"
 #include "../../third_party/zlib/zlib_prefixed.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -829,9 +836,914 @@ static long halo_pc_shader_find(
 	return shader_index != NONE ? shader_index : tag_loaded('scex', name);
 }
 
+/* ---------- every shader of the game's own maps (display.xbox_map_shaders)
+
+On Halo PC's own six maps (Danger Canyon, Death Island, Gephyrophobia, Ice
+Fields, Infinity and Timberland: custom_edition_maps_stock_file), each
+shader that the game's own maps have a shader of the same name of is drawn
+with the Xbox's. Gearbox's are its conversions of the Xbox's, often to
+other types (the skies', water's, fog's, shields' and plasma's transparent
+generic shaders became chicago shaders) and with other bitmaps (the bump
+maps' palettized normals widened to 32 bits, masks recompressed).
+
+As such a map loads, its shaders' names are looked for in the game's maps
+listed for it (xbox_map_shader_plans, worked out from the retail maps: the
+fewest bytes inflated for all of them), in order, each map inflated once
+for its tags and once for the pixels wanted. Each Xbox shader found is
+copied whole, as the tag schemas lay it out (tag_schema.h), with the tags
+it names: a shader the map has is the map's (itself drawn with the
+Xbox's), and anything else (bitmaps, lens flares, a shader the map has
+not) is the Xbox's, copied too, a bitmap with its pixels. Halo PC's shader's
+tag becomes the copy (its group the Xbox's), which every reference to it
+then finds, and the other copies are added to the table after the map's
+tags (and the menus' and the swaps above). What was read is kept while the
+same map is played again. A shader the game's maps have none of (Gearbox's
+own: its levels', Halo PC's items') is Gearbox's still.
+
+Everything copied is checked to be in what was read, blocks no longer than
+the schema's, and the copies' enums and runtime values are set as the tag
+validator sets a map's (tag_validate.c); a source that cannot be read
+leaves its shaders Gearbox's (logged). */
+
+#define MAXIMUM_XBOX_MAP_SOURCES 12
+#define MAXIMUM_XBOX_COPIES 4096
+#define MAXIMUM_XBOX_FIXUPS 65536
+#define MAXIMUM_XBOX_COPY_DEPTH 8
+#define MAXIMUM_XBOX_FIELD_DEPTH 16
+/* the most bytes of pixels kept (what is past it is Gearbox's) */
+#define MAXIMUM_XBOX_PIXEL_BYTES 0x0C000000
+#define XBOX_ARENA_BYTES 0x100000
+
+/* a Halo PC map's shaders' sources: the game's maps they are read from, in
+order (the cover of its shaders the Xbox's maps have by the fewest bytes
+inflated, from the retail maps) */
+struct xbox_map_shader_plan
+{
+	char const *map_name;
+	char const *const *sources;
+	short source_count;
+};
+
+/* a tag copied from one of the game's maps */
+struct xbox_copy
+{
+	short source;
+	boolean failed;
+	long xbox_index;
+	unsigned long group_tag;
+	unsigned long parent_group_tags[2];
+	char *name;
+	byte *root;
+	/* the map's tag it stands in for (an absolute index), or NONE: added */
+	long map_index;
+	/* while installed, its handle in the map */
+	long handle;
+	/* a bitmap's: each bitmap's pixels (NULL for one not read) */
+	byte **pixels;
+	long pixel_count;
+};
+
+/* a reference (or tag index) in a copy, to be set as the copies are
+installed: to a copy's handle, or to a tag of the map's (absolute index) */
+struct xbox_fixup
+{
+	long *index;
+	long copy;
+	long map_index;
+};
+
+/* a block of the copies' memory */
+struct xbox_arena
+{
+	struct xbox_arena *next;
+	unsigned long used;
+	unsigned long size;
+	/* (the bytes follow) */
+};
+
+static char const *const danger_canyon_sources[] =
+	{ "wizard", "beavercreek", "ratrace", "d20", "chillout", "damnation", "a30", "b30" };
+static char const *const death_island_sources[] =
+	{ "wizard", "sidewinder", "b30", "carousel", "a50", "a30" };
+static char const *const gephyrophobia_sources[] =
+	{ "putput", "damnation", "ratrace", "d20", "carousel", "beavercreek", "a50", "b30" };
+static char const *const ice_fields_sources[] =
+	{ "putput", "sidewinder", "c40", "beavercreek", "bloodgulch" };
+static char const *const infinity_sources[] =
+	{ "wizard", "beavercreek", "bloodgulch", "a30", "d20", "c20" };
+static char const *const timberland_sources[] =
+	{ "putput", "d20", "a30" };
+
+static struct xbox_map_shader_plan const xbox_map_shader_plans[] =
+{
+	{ "dangercanyon", danger_canyon_sources, NUMBEROF(danger_canyon_sources) },
+	{ "deathisland", death_island_sources, NUMBEROF(death_island_sources) },
+	{ "gephyrophobia", gephyrophobia_sources, NUMBEROF(gephyrophobia_sources) },
+	{ "icefields", ice_fields_sources, NUMBEROF(ice_fields_sources) },
+	{ "infinity", infinity_sources, NUMBEROF(infinity_sources) },
+	{ "timberland", timberland_sources, NUMBEROF(timberland_sources) },
+};
+
+static struct
+{
+	/* the map they were read for, and whether they were */
+	char map_name[64];
+	boolean read;
+	struct xbox_arena *arena;
+	struct xbox_copy *copies;
+	long copy_count;
+	struct xbox_fixup *fixups;
+	long fixup_count;
+	unsigned long pixel_bytes;
+	/* installed: the map's table, and the one before */
+	boolean installed;
+	struct cache_file_tag_instance *instances;
+	struct cache_file_tag_instance *previous_instances;
+	long previous_count;
+	/* (each added tag's copy, by its absolute index past the map's) */
+	long first_added;
+	long *added_copies;
+	long added_count;
+} xbox_map_shaders;
+
+/* memory for the copies, kept with them */
+static void *xbox_arena_allocate(
+	unsigned long size)
+{
+	struct xbox_arena *arena = xbox_map_shaders.arena;
+	unsigned long rounded = (size + 7) & ~7UL;
+	byte *bytes;
+
+	if (!arena || arena->size - arena->used < rounded)
+	{
+		unsigned long block = MAX(rounded, (unsigned long)XBOX_ARENA_BYTES);
+
+		arena = malloc(sizeof(struct xbox_arena) + block);
+		if (!arena)
+			return NULL;
+		arena->next = xbox_map_shaders.arena;
+		arena->used = 0;
+		arena->size = block;
+		xbox_map_shaders.arena = arena;
+	}
+	bytes = (byte *)(arena + 1) + arena->used;
+	arena->used += rounded;
+	memset(bytes, 0, rounded);
+
+	return bytes;
+}
+
+/* everything read let go */
+static void xbox_map_shaders_forget(
+	void)
+{
+	long index;
+
+	for (index = 0; index < xbox_map_shaders.copy_count; index++)
+	{
+		struct xbox_copy *copy = &xbox_map_shaders.copies[index];
+		long pixel;
+
+		for (pixel = 0; copy->pixels && pixel < copy->pixel_count; pixel++)
+		{
+			if (copy->pixels[pixel])
+				free(copy->pixels[pixel]);
+		}
+		if (copy->pixels)
+			free(copy->pixels);
+	}
+	while (xbox_map_shaders.arena)
+	{
+		struct xbox_arena *next = xbox_map_shaders.arena->next;
+
+		free(xbox_map_shaders.arena);
+		xbox_map_shaders.arena = next;
+	}
+	if (xbox_map_shaders.copies)
+		free(xbox_map_shaders.copies);
+	if (xbox_map_shaders.fixups)
+		free(xbox_map_shaders.fixups);
+	xbox_map_shaders.copies = NULL;
+	xbox_map_shaders.fixups = NULL;
+	xbox_map_shaders.copy_count = 0;
+	xbox_map_shaders.fixup_count = 0;
+	xbox_map_shaders.pixel_bytes = 0;
+	xbox_map_shaders.read = FALSE;
+	xbox_map_shaders.map_name[0] = 0;
+}
+
+static boolean xbox_group_is_shader(
+	unsigned long group_tag,
+	unsigned long const *parent_group_tags)
+{
+	return group_tag == 'shdr' || parent_group_tags[0] == 'shdr' || parent_group_tags[1] == 'shdr';
+}
+
+/* the absolute index of the map's (loaded) shader named `name`, among its
+own `count` tags, or NONE */
+static long xbox_map_shader_of_map(
+	char const *name,
+	long count)
+{
+	struct cache_file_tag_instance const *instances;
+	long total, index;
+
+	instances = cache_files_tag_instances(&total);
+	for (index = 0; instances && index < MIN(count, total); index++)
+	{
+		struct cache_file_tag_instance const *instance = &instances[index];
+
+		if (instance->name && instance->base_address &&
+			xbox_group_is_shader((unsigned long)instance->group_tag, (unsigned long const *)instance->parent_group_tags) &&
+			!csstrcasecmp(instance->name, name))
+		{
+			return index;
+		}
+	}
+
+	return NONE;
+}
+
+/* the group's schema, of this build's (the Xbox's) layout */
+static struct tag_schema_definition const *xbox_schema_definition(
+	unsigned long group_tag)
+{
+	struct tag_schema_group const *const *list;
+
+	for (list = tag_schema_group_lists; *list; list++)
+	{
+		struct tag_schema_group const *group;
+
+		for (group = *list; group->group_tag; group++)
+		{
+			if (group->group_tag == group_tag)
+				return group->definition;
+		}
+	}
+
+	return NULL;
+}
+
+static long xbox_integer_get(
+	void const *address,
+	short size,
+	boolean is_unsigned)
+{
+	switch (size)
+	{
+	case 1:
+		return is_unsigned ? (long)*(byte const *)address : (long)*(signed char const *)address;
+	case 2:
+		return is_unsigned ? (long)*(word const *)address : (long)*(short const *)address;
+	default:
+		return *(long const *)address;
+	}
+}
+
+static void xbox_integer_set(
+	void *address,
+	short size,
+	long value)
+{
+	switch (size)
+	{
+	case 1:
+		*(byte *)address = (byte)value;
+		break;
+	case 2:
+		*(word *)address = (word)value;
+		break;
+	default:
+		*(long *)address = value;
+		break;
+	}
+}
+
+static long xbox_copy_tag(struct xbox_map const *map, short source, long xbox_index, short depth);
+
+/* a reference's (or tag index's) tag, at `index`, copied or found the map's,
+its setting noted (`reference`: its name made the copy's); FALSE if there
+are too many */
+static boolean xbox_copy_reference(
+	struct xbox_map const *map,
+	short source,
+	long *index,
+	struct tag_reference *reference,
+	long map_count,
+	short depth)
+{
+	struct cache_file_tag_instance const *instance;
+	char const *name;
+	struct xbox_fixup *fixup;
+	long map_index = NONE, copy = NONE;
+
+	if (reference)
+	{
+		reference->name = "";
+		reference->name_length = 0;
+	}
+	if (*index == NONE)
+		return TRUE;
+	instance = xbox_instance(map, DATUM_INDEX_TO_ABSOLUTE_INDEX(*index));
+	name = instance && instance->tag_index == *index ? xbox_instance_name(map, instance) : NULL;
+	*index = NONE;
+	if (!name)
+		return TRUE;
+	/* (a shader the map has: the map's, itself drawn with the Xbox's) */
+	if (xbox_group_is_shader((unsigned long)instance->group_tag, (unsigned long const *)instance->parent_group_tags))
+		map_index = xbox_map_shader_of_map(name, map_count);
+	if (map_index == NONE)
+	{
+		copy = xbox_copy_tag(map, source, DATUM_INDEX_TO_ABSOLUTE_INDEX(instance->tag_index), (short)(depth + 1));
+		if (copy == NONE)
+			return TRUE;
+	}
+	if (xbox_map_shaders.fixup_count >= MAXIMUM_XBOX_FIXUPS)
+		return FALSE;
+	fixup = &xbox_map_shaders.fixups[xbox_map_shaders.fixup_count++];
+	fixup->index = index;
+	fixup->copy = copy;
+	fixup->map_index = map_index;
+	if (reference)
+	{
+		reference->name = copy != NONE ? xbox_map_shaders.copies[copy].name : (char *)name;
+		reference->name_length = (long)strlen(reference->name);
+		if (copy == NONE)
+		{
+			struct cache_file_tag_instance const *instances;
+			long total;
+
+			instances = cache_files_tag_instances(&total);
+			reference->name = instances[map_index].name;
+			reference->name_length = (long)strlen(reference->name);
+		}
+	}
+
+	return TRUE;
+}
+
+/* the fields of a copied element (at `base`, its bytes the source's): its
+blocks and data copied, its references set, its enums and runtime values
+as the tag validator sets them; FALSE if something is not in what was read */
+static boolean xbox_copy_fields(
+	struct xbox_map const *map,
+	short source,
+	byte *base,
+	struct tag_schema_definition const *definition,
+	long map_count,
+	short copy_depth,
+	short depth)
+{
+	struct tag_schema_field const *field;
+
+	if (depth >= MAXIMUM_XBOX_FIELD_DEPTH)
+		return FALSE;
+	for (field = definition->fields; field->type != _tag_schema_terminator; field++)
+	{
+		short element;
+
+		for (element = 0; element < field->count; element++)
+		{
+			byte *address = base + field->offset + element * field->size;
+			boolean is_unsigned = TEST_FLAG(field->flags, _tag_schema_unsigned_bit);
+
+			switch (field->type)
+			{
+			case _tag_schema_struct:
+				if (!xbox_copy_fields(map, source, address, field->definition, map_count, copy_depth, (short)(depth + 1)))
+					return FALSE;
+				break;
+
+			case _tag_schema_block:
+			{
+				struct tag_block *block = (struct tag_block *)address;
+				struct tag_schema_definition const *element_definition = field->definition;
+				void const *elements;
+				byte *copy;
+				long index;
+
+				block->definition = NULL;
+				if (block->count <= 0)
+				{
+					block->count = 0;
+					block->address = NULL;
+					break;
+				}
+				if (element_definition->size <= 0 || block->count > field->maximum ||
+					(elements = xbox_tags_at(map, (unsigned long)block->address,
+						(unsigned long)block->count * (unsigned long)element_definition->size)) == NULL ||
+					(copy = xbox_arena_allocate((unsigned long)block->count * (unsigned long)element_definition->size)) == NULL)
+				{
+					return FALSE;
+				}
+				memcpy(copy, elements, (size_t)block->count * (size_t)element_definition->size);
+				block->address = copy;
+				for (index = 0; index < block->count; index++)
+				{
+					if (!xbox_copy_fields(map, source, copy + index * element_definition->size, element_definition, map_count,
+						copy_depth, (short)(depth + 1)))
+					{
+						return FALSE;
+					}
+				}
+				break;
+			}
+
+			case _tag_schema_data:
+			{
+				struct tag_data *data = (struct tag_data *)address;
+				void const *bytes;
+				byte *copy;
+
+				if (data->size <= 0)
+				{
+					data->size = 0;
+					data->address = NULL;
+					break;
+				}
+				if (data->size > field->maximum ||
+					(bytes = xbox_tags_at(map, (unsigned long)data->address, (unsigned long)data->size)) == NULL ||
+					(copy = xbox_arena_allocate((unsigned long)data->size)) == NULL)
+				{
+					return FALSE;
+				}
+				memcpy(copy, bytes, (size_t)data->size);
+				data->address = copy;
+				break;
+			}
+
+			case _tag_schema_file_data:
+				/* (a bitmap's pixels are read for each of its bitmaps:
+				xbox_copy_tag) */
+				memset(address, 0, sizeof(struct tag_data));
+				break;
+
+			case _tag_schema_reference:
+			{
+				struct tag_reference *reference = (struct tag_reference *)address;
+
+				if (!xbox_copy_reference(map, source, &reference->index, reference, map_count, copy_depth))
+					return FALSE;
+				break;
+			}
+
+			case _tag_schema_tag_index:
+				if (!xbox_copy_reference(map, source, (long *)address, NULL, map_count, copy_depth))
+					return FALSE;
+				break;
+
+			case _tag_schema_enum:
+			{
+				long value = xbox_integer_get(address, field->size, is_unsigned);
+				long none = field->size == 1 ? (is_unsigned ? 0xFF : -1) : field->size == 2 ? (is_unsigned ? 0xFFFF : -1) : -1;
+
+				if ((value >= 0 && value < field->maximum && value != none) ||
+					(TEST_FLAG(field->flags, _tag_schema_none_bit) && value == none))
+				{
+					break;
+				}
+				xbox_integer_set(address, field->size, TEST_FLAG(field->flags, _tag_schema_none_bit) ? NONE : 0);
+				break;
+			}
+
+			case _tag_schema_string:
+				if (field->size > 0)
+					address[field->size - 1] = 0;
+				break;
+
+			case _tag_schema_reset:
+				if (field->size <= 4)
+					xbox_integer_set(address, field->size, field->target_offset);
+				else
+					memset(address, 0, (size_t)field->size);
+				break;
+			}
+		}
+	}
+
+	return TRUE;
+}
+
+/* the source's tag of absolute index `xbox_index` copied (once a source), or
+NONE if it cannot be */
+static long xbox_copy_tag(
+	struct xbox_map const *map,
+	short source,
+	long xbox_index,
+	short depth)
+{
+	struct cache_file_tag_instance const *instance = xbox_instance(map, xbox_index);
+	char const *name = instance ? xbox_instance_name(map, instance) : NULL;
+	struct tag_schema_definition const *definition;
+	void const *root;
+	struct xbox_copy *copy;
+	long index, map_count;
+
+	if (!name || depth > MAXIMUM_XBOX_COPY_DEPTH)
+		return NONE;
+	for (index = 0; index < xbox_map_shaders.copy_count; index++)
+	{
+		if (xbox_map_shaders.copies[index].source == source && xbox_map_shaders.copies[index].xbox_index == xbox_index)
+			return xbox_map_shaders.copies[index].failed ? NONE : index;
+	}
+	definition = xbox_schema_definition((unsigned long)instance->group_tag);
+	root = definition ? xbox_tags_at(map, (unsigned long)instance->base_address, (unsigned long)definition->size) : NULL;
+	if (!root || xbox_map_shaders.copy_count >= MAXIMUM_XBOX_COPIES)
+		return NONE;
+	index = xbox_map_shaders.copy_count++;
+	copy = &xbox_map_shaders.copies[index];
+	memset(copy, 0, sizeof(*copy));
+	copy->source = source;
+	copy->xbox_index = xbox_index;
+	copy->group_tag = (unsigned long)instance->group_tag;
+	copy->parent_group_tags[0] = instance->parent_group_tags[0];
+	copy->parent_group_tags[1] = instance->parent_group_tags[1];
+	copy->map_index = NONE;
+	copy->handle = NONE;
+	copy->name = xbox_arena_allocate((unsigned long)strlen(name) + 1);
+	copy->root = xbox_arena_allocate((unsigned long)definition->size);
+	if (!copy->name || !copy->root)
+	{
+		copy->failed = TRUE;
+		return NONE;
+	}
+	strcpy(copy->name, name);
+	memcpy(copy->root, root, (size_t)definition->size);
+	cache_files_tag_instances(&map_count);
+	if (!xbox_copy_fields(map, source, copy->root, definition, map_count, depth, 0))
+	{
+		copy = &xbox_map_shaders.copies[index];
+		copy->failed = TRUE;
+		return NONE;
+	}
+	copy = &xbox_map_shaders.copies[index];
+	/* a bitmap: room for its pixels, read with the source's others */
+	if (copy->group_tag == 'bitm')
+	{
+		struct bitmap_group *group = (struct bitmap_group *)copy->root;
+		long bitmap;
+
+		copy->pixel_count = group->bitmaps.count;
+		copy->pixels = copy->pixel_count > 0 ? calloc((size_t)copy->pixel_count, sizeof(byte *)) : NULL;
+		for (bitmap = 0; bitmap < group->bitmaps.count; bitmap++)
+		{
+			struct bitmap_data *data = (struct bitmap_data *)group->bitmaps.address + bitmap;
+
+			data->tag_index = NONE;
+			data->cache_block_index = NONE;
+			data->hardware_format = NULL;
+			data->base_address = NULL;
+			if (!copy->pixels || data->pixels_offset < 0 || data->pixels_size <= 0 ||
+				data->pixels_size > MAXIMUM_PIXELS_BYTES || (unsigned long)data->pixels_offset > map->size ||
+				(unsigned long)data->pixels_size > map->size - (unsigned long)data->pixels_offset ||
+				xbox_map_shaders.pixel_bytes + (unsigned long)data->pixels_size > MAXIMUM_XBOX_PIXEL_BYTES ||
+				(copy->pixels[bitmap] = malloc((size_t)data->pixels_size)) == NULL)
+			{
+				copy->failed = TRUE;
+				return NONE;
+			}
+			xbox_map_shaders.pixel_bytes += (unsigned long)data->pixels_size;
+		}
+	}
+
+	return index;
+}
+
+/* the source's copies' pixels read (FALSE: not all; its copies are then
+failed) */
+static boolean xbox_copy_pixels_read(
+	struct xbox_map const *map,
+	short source)
+{
+	struct xbox_map_piece *pieces;
+	long count = 0, index;
+	boolean read;
+
+	for (index = 0; index < xbox_map_shaders.copy_count; index++)
+	{
+		if (xbox_map_shaders.copies[index].source == source && !xbox_map_shaders.copies[index].failed)
+			count += xbox_map_shaders.copies[index].pixel_count;
+	}
+	if (!count)
+		return TRUE;
+	pieces = malloc((size_t)count * sizeof(*pieces));
+	if (!pieces)
+		return FALSE;
+	count = 0;
+	for (index = 0; index < xbox_map_shaders.copy_count; index++)
+	{
+		struct xbox_copy const *copy = &xbox_map_shaders.copies[index];
+		long bitmap;
+
+		if (copy->source != source || copy->failed)
+			continue;
+		for (bitmap = 0; bitmap < copy->pixel_count; bitmap++)
+		{
+			struct bitmap_data const *data = (struct bitmap_data const *)((struct bitmap_group *)copy->root)->bitmaps.address +
+				bitmap;
+
+			pieces[count].offset = (unsigned long)data->pixels_offset;
+			pieces[count].size = (unsigned long)data->pixels_size;
+			pieces[count].bytes = copy->pixels[bitmap];
+			count++;
+		}
+	}
+	read = xbox_map_pieces_read(map->name, pieces, count);
+	free(pieces);
+
+	return read;
+}
+
+/* the source's shader named `name` (an absolute index), or NONE */
+static long xbox_source_shader_find(
+	struct xbox_map const *map,
+	char const *name)
+{
+	long index;
+
+	for (index = 0; index < map->tag_count; index++)
+	{
+		struct cache_file_tag_instance const *instance = xbox_instance(map, index);
+		char const *instance_name;
+
+		if (!instance ||
+			!xbox_group_is_shader((unsigned long)instance->group_tag, (unsigned long const *)instance->parent_group_tags))
+		{
+			continue;
+		}
+		instance_name = xbox_instance_name(map, instance);
+		if (instance_name && !csstrcasecmp(instance_name, name))
+			return index;
+	}
+
+	return NONE;
+}
+
+/* the map's shaders the plan's sources have, read (once a map) */
+static void xbox_map_shaders_read(
+	struct xbox_map_shader_plan const *plan,
+	long map_count)
+{
+	struct cache_file_tag_instance const *instances;
+	long total, index, swapped = 0;
+	unsigned long started = system_milliseconds();
+	short source;
+
+	xbox_map_shaders.read = TRUE;
+	strncpy(xbox_map_shaders.map_name, plan->map_name, sizeof(xbox_map_shaders.map_name) - 1);
+	xbox_map_shaders.copies = malloc(MAXIMUM_XBOX_COPIES * sizeof(struct xbox_copy));
+	xbox_map_shaders.fixups = malloc(MAXIMUM_XBOX_FIXUPS * sizeof(struct xbox_fixup));
+	if (!xbox_map_shaders.copies || !xbox_map_shaders.fixups)
+		return;
+	instances = cache_files_tag_instances(&total);
+	for (source = 0; source < plan->source_count && source < MAXIMUM_XBOX_MAP_SOURCES; source++)
+	{
+		struct xbox_map map;
+		long first_copy = xbox_map_shaders.copy_count, found = 0;
+
+		if (!xbox_map_read(plan->sources[source], &map))
+		{
+			error(_error_silent, "xbox map shaders: %s.map cannot be read", plan->sources[source]);
+			continue;
+		}
+		for (index = 0; index < MIN(map_count, total); index++)
+		{
+			struct cache_file_tag_instance const *instance = &instances[index];
+			long xbox_index, copy, other;
+
+			if (!instance->name || !instance->base_address ||
+				!xbox_group_is_shader((unsigned long)instance->group_tag, (unsigned long const *)instance->parent_group_tags))
+			{
+				continue;
+			}
+			/* (one already copied for the map) */
+			for (other = 0; other < xbox_map_shaders.copy_count && (xbox_map_shaders.copies[other].map_index != index ||
+				xbox_map_shaders.copies[other].failed); other++)
+			{
+			}
+			if (other < xbox_map_shaders.copy_count)
+				continue;
+			xbox_index = xbox_source_shader_find(&map, instance->name);
+			copy = xbox_index != NONE ? xbox_copy_tag(&map, source, xbox_index, 0) : NONE;
+			if (copy != NONE)
+			{
+				xbox_map_shaders.copies[copy].map_index = index;
+				found++;
+			}
+		}
+		if (!xbox_copy_pixels_read(&map, source))
+		{
+			for (index = first_copy; index < xbox_map_shaders.copy_count; index++)
+				xbox_map_shaders.copies[index].failed = TRUE;
+			error(_error_silent, "xbox map shaders: %s.map's pixels cannot be read: its shaders are Gearbox's",
+				plan->sources[source]);
+			found = 0;
+		}
+		free(map.tags);
+		swapped += found;
+	}
+	error(_error_silent, "xbox map shaders: %ld of %s's shaders read from the game's maps (%ld tags, %lu bytes of pixels, %lu ms)",
+		swapped, plan->map_name, xbox_map_shaders.copy_count, xbox_map_shaders.pixel_bytes,
+		system_milliseconds() - started);
+}
+
+/* the map's shaders drawn with the Xbox's: read (once a map) and put in the
+map's table after what it has (`count` tags of the map's own) */
+static void xbox_map_shaders_install(
+	long map_count)
+{
+	struct cache_file_tag_instance *instances;
+	struct xbox_map_shader_plan const *plan = NULL;
+	char const *path = custom_edition_cache_loaded_path();
+	char const *file;
+	long count, index, added = 0, first_salt = 0, next = 0, swapped = 0;
+	short plan_index;
+
+	if (xbox_map_shaders.installed || !custom_edition_cache_tags_loaded() || !config_boolean("display.xbox_map_shaders") ||
+		!path || !custom_edition_maps_stock_file(path))
+	{
+		return;
+	}
+	for (file = path + strlen(path); file > path && file[-1] != '\\' && file[-1] != '/'; file--)
+		;
+	for (plan_index = 0; plan_index < (short)NUMBEROF(xbox_map_shader_plans); plan_index++)
+	{
+		char const *name = xbox_map_shader_plans[plan_index].map_name;
+		size_t length;
+
+		for (length = 0; name[length] && file[length] &&
+			tolower((unsigned char)name[length]) == tolower((unsigned char)file[length]); length++)
+		{
+		}
+		if (!name[length] && (file[length] == '.' || !file[length]))
+			plan = &xbox_map_shader_plans[plan_index];
+	}
+	if (!plan)
+		return;
+	if (xbox_map_shaders.read && csstrcasecmp(xbox_map_shaders.map_name, plan->map_name))
+		xbox_map_shaders_forget();
+	if (!xbox_map_shaders.read)
+		xbox_map_shaders_read(plan, map_count);
+	instances = cache_files_tag_instances(&count);
+	if (!instances || !xbox_map_shaders.copies)
+		return;
+	for (index = 0; index < xbox_map_shaders.copy_count; index++)
+	{
+		if (!xbox_map_shaders.copies[index].failed && xbox_map_shaders.copies[index].map_index == NONE)
+			added++;
+	}
+	if (count + added > UNSIGNED_SHORT_MAX)
+		return;
+	xbox_map_shaders.instances = malloc((size_t)(count + added) * sizeof(*instances));
+	xbox_map_shaders.added_copies = malloc((size_t)(added + 1) * sizeof(long));
+	if (!xbox_map_shaders.instances || !xbox_map_shaders.added_copies)
+	{
+		if (xbox_map_shaders.instances)
+			free(xbox_map_shaders.instances);
+		if (xbox_map_shaders.added_copies)
+			free(xbox_map_shaders.added_copies);
+		xbox_map_shaders.instances = NULL;
+		xbox_map_shaders.added_copies = NULL;
+		return;
+	}
+	memcpy(xbox_map_shaders.instances, instances, (size_t)count * sizeof(*instances));
+	for (index = 0; index < count; index++)
+	{
+		long salt = (long)((unsigned long)instances[index].tag_index >> 16);
+
+		if (instances[index].tag_index != NONE && salt > first_salt)
+			first_salt = salt;
+	}
+	first_salt++;
+	if (first_salt + added >= UNSIGNED_SHORT_MAX)
+	{
+		free(xbox_map_shaders.instances);
+		free(xbox_map_shaders.added_copies);
+		xbox_map_shaders.instances = NULL;
+		xbox_map_shaders.added_copies = NULL;
+		return;
+	}
+	/* each copy's handle: the map's shader it stands in for, or one added */
+	for (index = 0; index < xbox_map_shaders.copy_count; index++)
+	{
+		struct xbox_copy *copy = &xbox_map_shaders.copies[index];
+		struct cache_file_tag_instance *instance;
+
+		copy->handle = NONE;
+		if (copy->failed)
+			continue;
+		if (copy->map_index != NONE)
+		{
+			instance = &xbox_map_shaders.instances[copy->map_index];
+			copy->handle = instance->tag_index;
+			swapped++;
+		}
+		else
+		{
+			instance = &xbox_map_shaders.instances[count + next];
+			memset(instance, 0, sizeof(*instance));
+			copy->handle = ((first_salt + next) << 16) | (count + next);
+			instance->tag_index = copy->handle;
+			instance->name = copy->name;
+			xbox_map_shaders.added_copies[next] = index;
+			next++;
+		}
+		instance->group_tag = (long)copy->group_tag;
+		instance->parent_group_tags[0] = (long)copy->parent_group_tags[0];
+		instance->parent_group_tags[1] = (long)copy->parent_group_tags[1];
+		instance->base_address = copy->root;
+		/* (a bitmap's cache state is the texture cache's, from nothing) */
+		if (copy->group_tag == 'bitm')
+		{
+			struct bitmap_group *group = (struct bitmap_group *)copy->root;
+			long bitmap;
+
+			for (bitmap = 0; bitmap < group->bitmaps.count; bitmap++)
+			{
+				struct bitmap_data *data = (struct bitmap_data *)group->bitmaps.address + bitmap;
+
+				data->tag_index = copy->handle;
+				data->cache_block_index = NONE;
+				data->hardware_format = NULL;
+				data->base_address = NULL;
+			}
+		}
+	}
+	/* the copies' references, by the map's handles */
+	for (index = 0; index < xbox_map_shaders.fixup_count; index++)
+	{
+		struct xbox_fixup const *fixup = &xbox_map_shaders.fixups[index];
+
+		if (fixup->copy != NONE)
+			*fixup->index = xbox_map_shaders.copies[fixup->copy].handle;
+		else
+			*fixup->index = fixup->map_index != NONE && fixup->map_index < count ?
+				xbox_map_shaders.instances[fixup->map_index].tag_index : NONE;
+	}
+	xbox_map_shaders.first_added = count;
+	xbox_map_shaders.added_count = added;
+	xbox_map_shaders.previous_instances = instances;
+	xbox_map_shaders.previous_count = count;
+	xbox_map_shaders.installed = TRUE;
+	cache_files_set_tag_instances(xbox_map_shaders.instances, count + added);
+	error(_error_silent, "xbox map shaders: %ld of the map's shaders drawn with the Xbox's (%ld tags added)", swapped, added);
+}
+
+static void xbox_map_shaders_uninstall(
+	void)
+{
+	if (!xbox_map_shaders.installed)
+		return;
+	cache_files_set_tag_instances(xbox_map_shaders.previous_instances, xbox_map_shaders.previous_count);
+	free(xbox_map_shaders.instances);
+	free(xbox_map_shaders.added_copies);
+	xbox_map_shaders.instances = NULL;
+	xbox_map_shaders.added_copies = NULL;
+	xbox_map_shaders.previous_instances = NULL;
+	xbox_map_shaders.installed = FALSE;
+}
+
+/* a read of an added bitmap's pixels: served from what was read */
+static boolean xbox_map_shaders_pixels(
+	long tag_index,
+	long offset,
+	long size,
+	void *buffer)
+{
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(tag_index);
+	struct xbox_copy const *copy;
+	long bitmap;
+
+	if (!xbox_map_shaders.installed || tag_index == NONE || absolute < xbox_map_shaders.first_added ||
+		absolute >= xbox_map_shaders.first_added + xbox_map_shaders.added_count)
+	{
+		return FALSE;
+	}
+	copy = &xbox_map_shaders.copies[xbox_map_shaders.added_copies[absolute - xbox_map_shaders.first_added]];
+	if (copy->handle != tag_index || copy->group_tag != 'bitm')
+		return FALSE;
+	for (bitmap = 0; bitmap < copy->pixel_count; bitmap++)
+	{
+		struct bitmap_data const *data = (struct bitmap_data const *)((struct bitmap_group *)copy->root)->bitmaps.address +
+			bitmap;
+
+		if (copy->pixels[bitmap] && offset >= data->pixels_offset && size >= 0 &&
+			offset - data->pixels_offset <= data->pixels_size && size <= data->pixels_size - (offset - data->pixels_offset))
+		{
+			memcpy(buffer, copy->pixels[bitmap] + (offset - data->pixels_offset), (size_t)size);
+			/* (the renderer told the address holds the Xbox's channels) */
+			halo_custom_edition_texels_channels(buffer, 0);
+			return TRUE;
+		}
+	}
+	memset(buffer, 0, size > 0 ? (size_t)size : 0);
+
+	return TRUE;
+}
+
 /* ---------- public code */
 
-void xbox_shaders_tags_loaded(
+static void xbox_shader_swaps_install(
 	void)
 {
 	struct cache_file_tag_instance *instances;
@@ -946,11 +1858,27 @@ void xbox_shaders_tags_loaded(
 	return;
 }
 
+void xbox_shaders_tags_loaded(
+	void)
+{
+	long count;
+
+	if (!custom_edition_cache_tags_loaded())
+		return;
+	/* (the map's own tags, before the menus' and the swaps') */
+	cache_files_tag_instances(&count);
+	xbox_shader_swaps_install();
+	xbox_map_shaders_install(count);
+
+	return;
+}
+
 void xbox_shaders_tags_unloaded(
 	void)
 {
 	short swap_index;
 
+	xbox_map_shaders_uninstall();
 	if (!xbox_shaders.installed)
 		return;
 	cache_files_set_tag_instances(xbox_shaders.original_instances, xbox_shaders.original_count);
@@ -1034,6 +1962,8 @@ boolean xbox_shaders_read(
 {
 	short swap_index;
 
+	if (xbox_map_shaders_pixels(tag_index, offset, size, buffer))
+		return TRUE;
 	if (!xbox_shaders.installed || tag_index == NONE)
 		return FALSE;
 	for (swap_index = 0; swap_index < NUMBER_OF_XBOX_SHADER_SWAPS; swap_index++)
