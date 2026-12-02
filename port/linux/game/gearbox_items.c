@@ -86,8 +86,9 @@ PC's flamethrower class in place of the Xbox graph's unfinished one) */
 /* and with Gearbox's changes to the map (gearbox_map_change_find; 2: with
 Sidewinder's arrows, whose decals' tags are added to the table; 3: and the
 Banshee's flying ceilings; 4: Sidewinder's at 1; 5: its frames solid, and
-its needlers Halo PC's) */
-#define GEARBOX_MAP_CHANGES_FORMAT 0x4D435835UL
+its needlers Halo PC's; 6: Halo PC's invisible walls taken out of the
+structure bsp it gives, gearbox_unclip) */
+#define GEARBOX_MAP_CHANGES_FORMAT 0x4D435836UL
 
 #define MAP_PATH_SIZE 256
 
@@ -2003,6 +2004,8 @@ static struct
 	boolean in_use;
 	/* (lit as the Xbox's once: gearbox_items_structure_bsp_relight) */
 	boolean relit;
+	/* (its invisible walls taken away once: gearbox_unclip) */
+	boolean unclipped;
 } gearbox_map_bsp;
 
 /* (the most lightmap pages gearbox_items_structure_bsp_relight reads) */
@@ -5365,6 +5368,152 @@ boolean gearbox_items_structure_bsp_release(
 	return in_use;
 }
 
+/* ---- Halo PC's invisible walls taken out of its structure bsp's
+collision. Gearbox gave Blood Gulch a "player clip" of its own material
+(Timberland's): 116 invisible surfaces above its cliffs and at its corners,
+for its Banshees, which hold players and vehicles in too; the Xbox's level
+has none. Halo PC's structure bsp swapped in for Gearbox's changes keeps
+its other surfaces, but each of its leaves loses the bsp2d references whose
+trees hold only invisible surfaces of a material whose shader is Halo PC's
+own (added to the table: not the Xbox map's), so that no test finds them,
+as on the Xbox; one that holds others too is kept (none does). The Banshee
+is still held by Halo PC's barriers (gearbox_barrier_crossed, its own copy)
+and the flying ceiling. */
+
+#define GEARBOX_UNCLIP_DEPTH 256
+
+/* whether the collision surface is one of Halo PC's invisible walls of its
+own material */
+static boolean gearbox_unclip_surface(
+	struct structure_bsp const *structure_bsp,
+	struct collision_bsp const *bsp,
+	long surface_index)
+{
+	struct collision_surface const *surface;
+	struct structure_collision_material const *material;
+
+	if (surface_index < 0 || surface_index >= bsp->surfaces.count)
+		return FALSE;
+	surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index, struct collision_surface);
+	if (!TEST_FLAG(surface->flags, GEARBOX_SURFACE_INVISIBLE_BIT) || surface->material_index < 0 ||
+		surface->material_index >= structure_bsp->collision_materials.count)
+	{
+		return FALSE;
+	}
+	material = TAG_BLOCK_GET_ELEMENT(&structure_bsp->collision_materials, surface->material_index,
+		struct structure_collision_material);
+
+	return material->shader.index != NONE &&
+		DATUM_INDEX_TO_ABSOLUTE_INDEX(material->shader.index) >= gearbox_items_globals.original_count;
+}
+
+/* whether every surface of the bsp2d tree from `child` is one of those (and
+it has one) */
+static boolean gearbox_unclip_tree(
+	struct structure_bsp const *structure_bsp,
+	struct collision_bsp const *bsp,
+	long child,
+	short depth)
+{
+	struct bsp2d_node const *node;
+
+	if (child & LONG_MIN)
+		return gearbox_unclip_surface(structure_bsp, bsp, child & LONG_MAX);
+	if (child < 0 || child >= bsp->bsp2d.nodes.count || depth >= GEARBOX_UNCLIP_DEPTH)
+		return FALSE;
+	node = TAG_BLOCK_GET_ELEMENT(&bsp->bsp2d.nodes, child, struct bsp2d_node);
+
+	return gearbox_unclip_tree(structure_bsp, bsp, node->child_indices[0], (short)(depth + 1)) &&
+		gearbox_unclip_tree(structure_bsp, bsp, node->child_indices[1], (short)(depth + 1));
+}
+
+/* Halo PC's structure bsp (in use) without its invisible walls, once a load */
+static void gearbox_unclip(
+	struct structure_bsp *structure_bsp)
+{
+	struct collision_bsp *bsp;
+	struct gearbox_bsp2d_reference const *references;
+	struct gearbox_bsp2d_reference *kept;
+	byte *removable;
+	long index, count = 0, removed = 0, surfaces = 0;
+
+	if (gearbox_map_bsp.unclipped || structure_bsp->collision_bsp.count < 1)
+		return;
+	gearbox_map_bsp.unclipped = TRUE;
+	bsp = TAG_BLOCK_GET_ELEMENT(&structure_bsp->collision_bsp, 0, struct collision_bsp);
+	references = (struct gearbox_bsp2d_reference const *)bsp->bsp2d_references.address;
+	if (bsp->bsp2d_references.count <= 0 || !references)
+		return;
+	for (index = 0; index < bsp->surfaces.count; index++)
+		surfaces += gearbox_unclip_surface(structure_bsp, bsp, index);
+	if (!surfaces)
+		return;
+	removable = malloc(bsp->bsp2d_references.count);
+	if (!removable)
+		return;
+	for (index = 0; index < bsp->bsp2d_references.count; index++)
+		removable[index] = (byte)gearbox_unclip_tree(structure_bsp, bsp, references[index].root_index, 0);
+	/* (how many the leaves keep: a reference two leaves share is copied for
+	each, so that each leaf's are in a row of its own) */
+	for (index = 0; index < bsp->leaves.count; index++)
+	{
+		struct gearbox_collision_leaf const *leaf = TAG_BLOCK_GET_ELEMENT(&bsp->leaves, index,
+			struct gearbox_collision_leaf);
+		long reference;
+
+		/* (an empty leaf's first may be none) */
+		if (leaf->bsp2d_reference_count > 0 && (leaf->first_bsp2d_reference_index < 0 ||
+			leaf->first_bsp2d_reference_index > bsp->bsp2d_references.count - leaf->bsp2d_reference_count))
+		{
+			free(removable);
+			error(_error_silent, "gearbox items: Halo PC's invisible walls are kept: a leaf is not its bsp's");
+			return;
+		}
+		for (reference = leaf->first_bsp2d_reference_index;
+			leaf->bsp2d_reference_count > 0 && reference < leaf->first_bsp2d_reference_index + leaf->bsp2d_reference_count;
+			reference++)
+		{
+			count += !removable[reference];
+		}
+	}
+	kept = gearbox_allocate(MAX(count, 1) * (long)sizeof(*kept));
+	if (!kept)
+	{
+		free(removable);
+		error(_error_silent, "gearbox items: Halo PC's invisible walls are kept: out of memory");
+		return;
+	}
+	count = 0;
+	/* (each leaf's references kept, in order, from the start of the copy) */
+	for (index = 0; index < bsp->leaves.count; index++)
+	{
+		struct gearbox_collision_leaf *leaf = TAG_BLOCK_GET_ELEMENT(&bsp->leaves, index, struct gearbox_collision_leaf);
+		long first = count, reference;
+
+		for (reference = leaf->first_bsp2d_reference_index;
+			leaf->bsp2d_reference_count > 0 && reference < leaf->first_bsp2d_reference_index + leaf->bsp2d_reference_count;
+			reference++)
+		{
+			if (removable[reference])
+			{
+				removed++;
+				continue;
+			}
+			kept[count++] = references[reference];
+		}
+		if (leaf->bsp2d_reference_count > 0)
+		{
+			leaf->first_bsp2d_reference_index = count > first ? first : NONE;
+			leaf->bsp2d_reference_count = (short)(count - first);
+		}
+	}
+	free(removable);
+	bsp->bsp2d_references.count = count;
+	bsp->bsp2d_references.address = kept;
+	error(_error_silent, "gearbox items: Halo PC's invisible walls taken out of its structure bsp (%ld surfaces, %ld references)",
+		surfaces, removed);
+}
+
 void gearbox_items_structure_bsp_loaded(
 	struct structure_bsp *structure_bsp)
 {
@@ -5376,6 +5525,8 @@ void gearbox_items_structure_bsp_loaded(
 
 	if (!gearbox_items_globals.loaded || !structure_bsp)
 		return;
+	if (gearbox_map_bsp.in_use)
+		gearbox_unclip(structure_bsp);
 	/* (the bsp's own ceiling, which pushes a flyer down, a little below the
 	map's flying ceiling, at which gearbox_items_update holds it) */
 	if (gearbox_items_globals.has_flying_ceiling)
