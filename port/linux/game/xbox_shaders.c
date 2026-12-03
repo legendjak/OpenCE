@@ -600,9 +600,12 @@ static boolean shader_bitmap_take(
 		group->bitmaps.count = 0;
 		return FALSE;
 	}
-	bitmap->pixels = group->bitmaps.count ? calloc((size_t)group->bitmaps.count, sizeof(byte *)) : NULL;
+	/* (the game's allocator, as free is: cseries.h) */
+	bitmap->pixels = group->bitmaps.count ? malloc((size_t)group->bitmaps.count * sizeof(byte *)) : NULL;
 	if (group->bitmaps.count && !bitmap->pixels)
 		return FALSE;
+	if (bitmap->pixels)
+		memset(bitmap->pixels, 0, (size_t)group->bitmaps.count * sizeof(byte *));
 	for (index = 0; index < group->bitmaps.count; index++)
 	{
 		struct bitmap_data *data = (struct bitmap_data *)group->bitmaps.address + index;
@@ -1384,7 +1387,11 @@ static long xbox_copy_tag(
 		long bitmap;
 
 		copy->pixel_count = group->bitmaps.count;
-		copy->pixels = copy->pixel_count > 0 ? calloc((size_t)copy->pixel_count, sizeof(byte *)) : NULL;
+		/* (the game's allocator, as xbox_map_shaders_forget's free is:
+		cseries.h) */
+		copy->pixels = copy->pixel_count > 0 ? malloc((size_t)copy->pixel_count * sizeof(byte *)) : NULL;
+		if (copy->pixels)
+			memset(copy->pixels, 0, (size_t)copy->pixel_count * sizeof(byte *));
 		for (bitmap = 0; bitmap < group->bitmaps.count; bitmap++)
 		{
 			struct bitmap_data *data = (struct bitmap_data *)group->bitmaps.address + bitmap;
